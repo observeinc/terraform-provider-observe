@@ -61,6 +61,11 @@ func resourceIngestToken() *schema.Resource {
 				Computed:    true,
 				Description: descriptions.Get("ingest_token", "schema", "secret"),
 			},
+			"token_id": {
+				Type:        schema.TypeString,
+				Computed:    true,
+				Description: descriptions.Get("ingest_token", "schema", "token_id"),
+			},
 		},
 	}
 }
@@ -97,6 +102,9 @@ func ingestTokenToResourceData(ingestToken *gql.IngestToken, data *schema.Resour
 		diags = append(diags, diag.FromErr(err)...)
 	}
 	if err := data.Set("name", ingestToken.Name); err != nil {
+		diags = append(diags, diag.FromErr(err)...)
+	}
+	if err := data.Set("token_id", ingestToken.AuthtokenID); err != nil {
 		diags = append(diags, diag.FromErr(err)...)
 	}
 	if ingestToken.Description != nil {

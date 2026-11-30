@@ -5,6 +5,7 @@ fragment IngestToken on IngestToken {
   description
   disabled
   secret
+  authtokenID
 }
 
 mutation createIngestToken($workspaceId: ObjectId!, $input: IngestTokenInput!) {
