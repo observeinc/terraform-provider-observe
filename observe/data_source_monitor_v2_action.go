@@ -125,16 +125,19 @@ func monitorV2WebhookActionDatasource() *schema.Resource {
 				Elem:     monitorV2WebhookHeaderDatasource(),
 			},
 			"body": { // String
-				Type:     schema.TypeString,
-				Computed: true,
+				Type:      schema.TypeString,
+				Computed:  true,
+				Sensitive: true,
 			},
 			"fragments": { // JsonObject
-				Type:     schema.TypeString,
-				Computed: true,
+				Type:      schema.TypeString,
+				Computed:  true,
+				Sensitive: true,
 			},
 			"url": { // String!
-				Type:     schema.TypeString,
-				Computed: true,
+				Type:      schema.TypeString,
+				Computed:  true,
+				Sensitive: true,
 			},
 			"method": { // MonitorV2HttpType!
 				Type:     schema.TypeString,
@@ -152,8 +155,9 @@ func monitorV2WebhookHeaderDatasource() *schema.Resource {
 				Computed: true,
 			},
 			"value": { // String!
-				Type:     schema.TypeString,
-				Computed: true,
+				Type:      schema.TypeString,
+				Computed:  true,
+				Sensitive: true,
 			},
 		},
 	}

@@ -113,18 +113,21 @@ func monitorV2WebhookActionInput() *schema.Resource {
 				Elem:     monitorV2WebhookHeaderInput(),
 			},
 			"body": { // String
-				Type:     schema.TypeString,
-				Required: true,
+				Type:      schema.TypeString,
+				Required:  true,
+				Sensitive: true,
 			},
 			"fragments": { // JsonObject
 				Type:             schema.TypeString,
 				ValidateDiagFunc: validateStringIsJSON,
 				DiffSuppressFunc: diffSuppressJSON,
 				Optional:         true,
+				Sensitive:        true,
 			},
 			"url": { // String!
-				Type:     schema.TypeString,
-				Required: true,
+				Type:      schema.TypeString,
+				Required:  true,
+				Sensitive: true,
 			},
 			"method": { // MonitorV2HttpType!
 				Type:             schema.TypeString,
@@ -144,8 +147,9 @@ func monitorV2WebhookHeaderInput() *schema.Resource {
 				Required: true,
 			},
 			"value": { // String!
-				Type:     schema.TypeString,
-				Required: true,
+				Type:      schema.TypeString,
+				Required:  true,
+				Sensitive: true,
 			},
 		},
 	}

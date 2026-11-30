@@ -71,11 +71,11 @@ Read-Only:
 
 Read-Only:
 
-- `body` (String)
-- `fragments` (String)
+- `body` (String, Sensitive)
+- `fragments` (String, Sensitive)
 - `headers` (Block List) (see [below for nested schema](#nestedblock--webhook--headers))
 - `method` (String)
-- `url` (String)
+- `url` (String, Sensitive)
 
 <a id="nestedblock--webhook--headers"></a>
 ### Nested Schema for `webhook.headers`
@@ -83,4 +83,4 @@ Read-Only:
 Read-Only:
 
 - `header` (String)
-- `value` (String)
+- `value` (String, Sensitive)

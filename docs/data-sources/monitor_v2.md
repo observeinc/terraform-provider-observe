@@ -167,11 +167,11 @@ Read-Only:
 
 Read-Only:
 
-- `body` (String)
-- `fragments` (String)
+- `body` (String, Sensitive)
+- `fragments` (String, Sensitive)
 - `headers` (Block List) (see [below for nested schema](#nestedblock--actions--action--webhook--headers))
 - `method` (String)
-- `url` (String)
+- `url` (String, Sensitive)
 
 <a id="nestedblock--actions--action--webhook--headers"></a>
 ### Nested Schema for `actions.action.webhook.headers`
@@ -179,7 +179,7 @@ Read-Only:
 Read-Only:
 
 - `header` (String)
-- `value` (String)
+- `value` (String, Sensitive)
 
 
 

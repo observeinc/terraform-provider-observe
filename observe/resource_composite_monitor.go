@@ -447,9 +447,14 @@ func compositeMonitorToResourceData(m *rest.CompositeMonitorResource, data *sche
 	}
 	setResourceData("constituents", constituents)
 
+	priorActions, _ := data.Get("actions").([]interface{})
 	actions := make([]interface{}, 0, len(m.Actions))
-	for _, a := range m.Actions {
-		rule, err := compositeMonitorFlattenActionRule(a)
+	for i, a := range m.Actions {
+		var prior map[string]interface{}
+		if i < len(priorActions) {
+			prior, _ = priorActions[i].(map[string]interface{})
+		}
+		rule, err := compositeMonitorFlattenActionRule(a, prior)
 		if err != nil {
 			diags = append(diags, diag.FromErr(err)...)
 			continue
@@ -490,8 +495,10 @@ func compositeMonitorFlattenAlertColumn(c rest.AlertColumn) []interface{} {
 }
 
 // compositeMonitorFlattenActionRule mirrors monitorV2FlattenActionRule for the
-// REST shape. Inline actions are read from the expanded action record.
-func compositeMonitorFlattenActionRule(a rest.MonitorActionRule) (map[string]interface{}, error) {
+// REST shape. Inline actions are read from the expanded action record. The API
+// masks webhook secrets, so prior (the rule at the same index in state or
+// config) supplies the values to keep wherever the API returns the placeholder.
+func compositeMonitorFlattenActionRule(a rest.MonitorActionRule, prior map[string]interface{}) (map[string]interface{}, error) {
 	rule := map[string]interface{}{}
 
 	if record := a.Action.Record; record != nil && record.Inline {
@@ -513,17 +520,26 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule) (map[string]int
 			act["email"] = []interface{}{email}
 		}
 		if w := record.Webhook; w != nil {
+			priorWebhook := compositePriorWebhook(prior)
+			priorHeaders, _ := priorWebhook["headers"].([]interface{})
 			headers := make([]interface{}, 0, len(w.Headers))
-			for _, h := range w.Headers {
-				headers = append(headers, map[string]interface{}{"header": h.Header, "value": h.Value})
+			for i, h := range w.Headers {
+				headers = append(headers, map[string]interface{}{
+					"header": h.Header,
+					"value":  keepIfMasked(h.Value, compositePriorHeaderValue(priorHeaders, i, h.Header)),
+				})
+			}
+			priorString := func(key string) string {
+				s, _ := priorWebhook[key].(string)
+				return s
 			}
 			webhook := map[string]interface{}{
-				"url":     derefString(w.Url),
+				"url":     keepIfMasked(derefString(w.Url), priorString("url")),
 				"method":  toSnake(derefString(w.Method)),
-				"body":    derefString(w.Body),
+				"body":    keepIfMasked(derefString(w.Body), priorString("body")),
 				"headers": headers,
 			}
-			if f := compositeMonitorFlattenFragments(w.Fragments); f != "" {
+			if f := keepMaskedFragments(compositeMonitorFlattenFragments(w.Fragments), priorString("fragments")); f != "" {
 				webhook["fragments"] = f
 			}
 			act["webhook"] = []interface{}{webhook}
@@ -550,6 +566,46 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule) (map[string]int
 		rule["conditions"] = []interface{}{conditions}
 	}
 	return rule, nil
+}
+
+// compositePriorWebhook returns the webhook block of the inline action of a
+// prior rule, or nil.
+func compositePriorWebhook(rule map[string]interface{}) map[string]interface{} {
+	actions, _ := rule["action"].([]interface{})
+	if len(actions) == 0 {
+		return nil
+	}
+	action, _ := actions[0].(map[string]interface{})
+	webhooks, _ := action["webhook"].([]interface{})
+	if len(webhooks) == 0 {
+		return nil
+	}
+	webhook, _ := webhooks[0].(map[string]interface{})
+	return webhook
+}
+
+// compositePriorHeaderValue finds the prior value of a header, preferring the
+// header at the same position and falling back to one with the same name.
+func compositePriorHeaderValue(prior []interface{}, i int, name string) string {
+	value := func(h interface{}) (string, bool) {
+		m, _ := h.(map[string]interface{})
+		if m == nil || m["header"] != name {
+			return "", false
+		}
+		v, _ := m["value"].(string)
+		return v, true
+	}
+	if i < len(prior) {
+		if v, ok := value(prior[i]); ok {
+			return v
+		}
+	}
+	for _, h := range prior {
+		if v, ok := value(h); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 func compositeMonitorFlattenFragments(raw json.RawMessage) string {
