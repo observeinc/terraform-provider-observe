@@ -147,6 +147,7 @@ func resourceCompositeMonitorUpdate(ctx context.Context, data *schema.ResourceDa
 	client := meta.(*observe.Client)
 	req, diags := newCompositeMonitorUpdateRequest(data)
 	if diags.HasError() {
+		data.Partial(true)
 		return diags
 	}
 
