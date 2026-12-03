@@ -16,6 +16,13 @@ description: |-
   ~> NOTE: The groupings shared by the constituents cannot change after the composite
   is created, and a monitor cannot be deleted while a composite uses it, so reference
   constituents by observe_monitor_v2.<name>.oid to let Terraform order changes.
+  ~> NOTE: The Observe API does not return webhook secrets: the url and header value
+  of an inline webhook action, and for PagerDuty the routing key in the body and fragments,
+  read back as a placeholder, and the provider keeps the values from your configuration and
+  state instead. These attributes are marked sensitive. Because of this, changes made to these
+  values outside Terraform are not detected. After terraform import the provider has no
+  prior values, so terraform plan shows them changing from empty to the configured values;
+  set them in your configuration and apply once.
 ---
 # observe_composite_monitor
 
@@ -34,6 +41,14 @@ to have composite monitors enabled.
 ~> **NOTE:** The groupings shared by the constituents cannot change after the composite
 is created, and a monitor cannot be deleted while a composite uses it, so reference
 constituents by `observe_monitor_v2.<name>.oid` to let Terraform order changes.
+
+~> **NOTE:** The Observe API does not return webhook secrets: the `url` and header `value`
+of an inline webhook action, and for PagerDuty the routing key in the `body` and `fragments`,
+read back as a placeholder, and the provider keeps the values from your configuration and
+state instead. These attributes are marked sensitive. Because of this, changes made to these
+values outside Terraform are not detected. After `terraform import` the provider has no
+prior values, so `terraform plan` shows them changing from empty to the configured values;
+set them in your configuration and apply once.
 ## Example Usage
 ```terraform
 resource "observe_composite_monitor" "example" {
@@ -172,13 +187,13 @@ Optional:
 
 Required:
 
-- `body` (String)
+- `body` (String, Sensitive)
 - `method` (String)
-- `url` (String)
+- `url` (String, Sensitive)
 
 Optional:
 
-- `fragments` (String)
+- `fragments` (String, Sensitive)
 - `headers` (Block List) (see [below for nested schema](#nestedblock--actions--action--webhook--headers))
 
 <a id="nestedblock--actions--action--webhook--headers"></a>
@@ -187,7 +202,7 @@ Optional:
 Required:
 
 - `header` (String)
-- `value` (String)
+- `value` (String, Sensitive)
 
 
 

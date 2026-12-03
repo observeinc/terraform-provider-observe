@@ -49,13 +49,13 @@ Optional:
 
 Required:
 
-- `body` (String)
+- `body` (String, Sensitive)
 - `method` (String)
-- `url` (String)
+- `url` (String, Sensitive)
 
 Optional:
 
-- `fragments` (String)
+- `fragments` (String, Sensitive)
 - `headers` (Block List) (see [below for nested schema](#nestedblock--webhook--headers))
 
 <a id="nestedblock--webhook--headers"></a>
@@ -64,7 +64,7 @@ Optional:
 Required:
 
 - `header` (String)
-- `value` (String)
+- `value` (String, Sensitive)
 ## Import
 Import is supported using the following syntax:
 ```shell
