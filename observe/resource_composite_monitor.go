@@ -152,6 +152,8 @@ func resourceCompositeMonitorUpdate(ctx context.Context, data *schema.ResourceDa
 
 	result, err := client.UpdateCompositeMonitor(ctx, data.Id(), req)
 	if err != nil {
+		// keep the prior state: the planned secrets were not accepted
+		data.Partial(true)
 		return compositeMonitorErrorDiag("failed to update composite monitor", err)
 	}
 	diags = append(diags, compositeMonitorWarningDiags(result.Warnings)...)
@@ -536,7 +538,7 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule, prior map[strin
 			webhook := map[string]interface{}{
 				"url":     keepIfMasked(derefString(w.Url), priorString("url")),
 				"method":  toSnake(derefString(w.Method)),
-				"body":    keepIfMasked(derefString(w.Body), priorString("body")),
+				"body":    keepMaskedBody(derefString(w.Body), priorString("body")),
 				"headers": headers,
 			}
 			if f := keepMaskedFragments(compositeMonitorFlattenFragments(w.Fragments), priorString("fragments")); f != "" {

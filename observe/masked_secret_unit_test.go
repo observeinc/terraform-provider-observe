@@ -112,6 +112,22 @@ func TestKeepIfMasked(t *testing.T) {
 	}
 }
 
+func TestKeepMaskedBody(t *testing.T) {
+	m := maskedSecretPlaceholder
+	for name, c := range map[string]struct{ api, prior, want string }{
+		"whole body masked":      {m, `{"routing_key":"k"}`, `{"routing_key":"k"}`},
+		"routing key masked":     {`{"routing_key": "` + m + `", "a": 1}`, `{"routing_key":"k"}`, `{"routing_key": "k", "a": 1}`},
+		"no prior key":           {`{"routing_key":"` + m + `"}`, ``, ``},
+		"slack body untouched":   {`{"text":"hi"}`, `{"text":"old"}`, `{"text":"hi"}`},
+		"unmasked key untouched": {`{"routing_key":"real"}`, `{"routing_key":"k"}`, `{"routing_key":"real"}`},
+		"non-JSON untouched":     {`text ` + m, `x`, `text ` + m},
+	} {
+		if got := keepMaskedBody(c.api, c.prior); got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
+	}
+}
+
 func TestKeepMaskedFragments(t *testing.T) {
 	m := maskedSecretPlaceholder
 	for name, c := range map[string]struct{ api, prior, want string }{

@@ -1,11 +1,17 @@
 package observe
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strconv"
+	"strings"
+)
 
 // maskedSecretPlaceholder is what the Observe API returns in place of a stored
-// secret: the webhook url, every header value, and for Slack and PagerDuty
-// actions the body and each value of the fragments object. It replaces the
-// whole value. Sending it back leaves the stored value unchanged.
+// secret: the webhook url and every header value, and for PagerDuty actions the
+// routing_key inside the body and each fragment value that holds it. When the
+// key cannot be found reliably the whole body and every fragment value are
+// masked. Slack bodies and fragments are returned as stored. Sending the
+// placeholder back leaves the stored value unchanged.
 const maskedSecretPlaceholder = "***REDACTED***"
 
 // keepIfMasked returns prior when the API masked the value, and the API value
@@ -17,6 +23,34 @@ func keepIfMasked(fromAPI, prior string) string {
 		return prior
 	}
 	return fromAPI
+}
+
+// keepMaskedBody handles a webhook body. It is either the placeholder, or a
+// PagerDuty JSON body whose routing_key value is the placeholder. In the second
+// case the routing key of prior is put back, leaving the rest of the body as the
+// API returned it. Without a prior key the empty string is returned.
+func keepMaskedBody(fromAPI, prior string) string {
+	if fromAPI == maskedSecretPlaceholder {
+		return prior
+	}
+	quoted := strconv.Quote(maskedSecretPlaceholder)
+	if strings.Count(fromAPI, quoted) != 1 {
+		return fromAPI
+	}
+	var api, old map[string]interface{}
+	if json.Unmarshal([]byte(fromAPI), &api) != nil || api["routing_key"] != maskedSecretPlaceholder {
+		return fromAPI
+	}
+	_ = json.Unmarshal([]byte(prior), &old)
+	key, ok := old["routing_key"].(string)
+	if !ok || key == maskedSecretPlaceholder {
+		return ""
+	}
+	enc, err := json.Marshal(key)
+	if err != nil {
+		return ""
+	}
+	return strings.Replace(fromAPI, quoted, string(enc), 1)
 }
 
 // keepMaskedFragments handles a fragments JSON object, which the API masks
