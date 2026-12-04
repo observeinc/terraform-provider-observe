@@ -30,7 +30,7 @@ func TestParseIngestRouteImportID(t *testing.T) {
 func TestIngestRouteOrderImportID(t *testing.T) {
 	data := schema.TestResourceDataRaw(t, resourceIngestRouteOrder().Schema, map[string]interface{}{})
 	data.SetId("otellogs")
-	imported, err := resourceIngestRouteOrderImport(nil, data, nil)
+	imported, err := resourceIngestRouteTypeImport(nil, data, nil)
 	if err != nil {
 		t.Fatalf("import route order: %v", err)
 	}
@@ -549,7 +549,7 @@ func TestResourceIngestRouteOrderImportThenReadImportsEligibleRoutes(t *testing.
 	data := schema.TestResourceDataRaw(t, resourceIngestRouteOrder().Schema, map[string]interface{}{})
 	data.SetId("otellogs")
 	client := &observeclient.Client{Rest: rest.New(server.URL, server.Client())}
-	if _, err := resourceIngestRouteOrderImport(context.Background(), data, client); err != nil {
+	if _, err := resourceIngestRouteTypeImport(context.Background(), data, client); err != nil {
 		t.Fatalf("import route order: %v", err)
 	}
 	if diags := resourceIngestRouteOrderRead(context.Background(), data, client); diags.HasError() {

@@ -1,0 +1,16 @@
+description:
+  |-
+  Sets the destinations of the default ingest route for one type. The default route runs after every other route of its type and receives every observation that none of them match.
+
+  Use this resource for a catch-all instead of an `observe_ingest_route` with a pipeline that always matches. Each type has one default route, so declare at most one of these resources per type. If the type has no default route yet, the provider creates one.
+
+  Destroying this resource removes it from Terraform state and leaves the default route unchanged, because the API cannot delete a default route. Deleting the primary destination dataset deletes the default route; the next apply creates it again.
+schema:
+  type:
+    The observation type whose default route is managed. Changing it creates a replacement resource.
+  route_id:
+    The ID of the default route.
+  destination_id:
+    The primary source dataset ID that receives observations no other route matches.
+  secondary_destination_id:
+    An optional secondary source dataset ID that also receives those observations. Removing this value clears the API secondary destination.
