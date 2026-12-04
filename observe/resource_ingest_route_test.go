@@ -72,6 +72,47 @@ func TestAccObserveIngestRoute(t *testing.T) {
 	})
 }
 
+func TestAccObserveIngestRouteTokenID(t *testing.T) {
+	namePrefix := acctest.RandomWithPrefix("tf-ingest-route")
+	config := testAccIngestRouteConfig(namePrefix, ingestRouteConfigOptions{
+		primaryPipeline:           `filter meta.token_id = \"${observe_ingest_token.example.token_id}\"`,
+		primaryEnabled:            true,
+		ingestRouteOrderDirection: ingestRouteOrderPrimaryFirst,
+	}) + fmt.Sprintf(`
+resource "observe_ingest_token" "example" {
+  name = "%s"
+}
+`, namePrefix)
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:  func() { testAccPreCheck(t) },
+		Providers: testAccProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestMatchResourceAttr("observe_ingest_token.example", "token_id", ingestTokenIDPattern),
+					testCheckIngestRouteTokenIDPipeline("observe_ingest_route.primary", "observe_ingest_token.example"),
+				),
+			},
+		},
+	})
+}
+
+func testCheckIngestRouteTokenIDPipeline(routeResourceName, tokenResourceName string) resource.TestCheckFunc {
+	return func(state *terraform.State) error {
+		route, token, err := ingestRouteStatePair(state, routeResourceName, tokenResourceName)
+		if err != nil {
+			return err
+		}
+		want := fmt.Sprintf("filter meta.token_id = %q", token.Primary.Attributes["token_id"])
+		if got := route.Primary.Attributes["pipeline"]; got != want {
+			return fmt.Errorf("route pipeline = %q, want %q", got, want)
+		}
+		return nil
+	}
+}
+
 func ingestRouteOrderImportID(expectedRouteIDs *[]string) resource.ImportStateIdFunc {
 	return func(state *terraform.State) (string, error) {
 		first, second, err := ingestRouteStatePair(state, "observe_ingest_route.secondary", "observe_ingest_route.primary")

@@ -3193,6 +3193,8 @@ type IngestToken struct {
 	Disabled    *bool   `json:"disabled"`
 	// Authtoken secret associated with this ingest token, only populated for creates
 	Secret *string `json:"secret"`
+	// ID of the authtoken associated with this ingest token
+	AuthtokenID string `json:"authtokenID"`
 }
 
 // GetId returns IngestToken.Id, and is useful for accessing the field via an interface.
@@ -3212,6 +3214,9 @@ func (v *IngestToken) GetDisabled() *bool { return v.Disabled }
 
 // GetSecret returns IngestToken.Secret, and is useful for accessing the field via an interface.
 func (v *IngestToken) GetSecret() *string { return v.Secret }
+
+// GetAuthtokenID returns IngestToken.AuthtokenID, and is useful for accessing the field via an interface.
+func (v *IngestToken) GetAuthtokenID() string { return v.AuthtokenID }
 
 type IngestTokenInput struct {
 	Disabled    *bool   `json:"disabled"`
@@ -14988,6 +14993,7 @@ fragment IngestToken on IngestToken {
 	description
 	disabled
 	secret
+	authtokenID
 }
 `
 
@@ -18687,6 +18693,7 @@ fragment IngestToken on IngestToken {
 	description
 	disabled
 	secret
+	authtokenID
 }
 `
 
@@ -23651,6 +23658,7 @@ fragment IngestToken on IngestToken {
 	description
 	disabled
 	secret
+	authtokenID
 }
 `
 

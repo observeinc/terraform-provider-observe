@@ -7,6 +7,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
 )
 
+var ingestTokenIDPattern = regexp.MustCompile(`^ds`)
+
 func TestIngestTokenEmpty(t *testing.T) {
 	resource.ParallelTest(t,
 		resource.TestCase{
@@ -26,7 +28,14 @@ func TestIngestTokenEmpty(t *testing.T) {
 						resource.TestCheckResourceAttr("observe_ingest_token.example", "description", ""),
 						resource.TestCheckResourceAttr("observe_ingest_token.example", "disabled", "false"),
 						resource.TestCheckResourceAttrSet("observe_ingest_token.example", "secret"),
+						resource.TestMatchResourceAttr("observe_ingest_token.example", "token_id", ingestTokenIDPattern),
 					),
+				},
+				{
+					ResourceName:            "observe_ingest_token.example",
+					ImportState:             true,
+					ImportStateVerify:       true,
+					ImportStateVerifyIgnore: []string{"secret"},
 				},
 			},
 		},
@@ -55,6 +64,7 @@ func TestIngestTokenRegular(t *testing.T) {
 						resource.TestCheckResourceAttr("observe_ingest_token.example", "description", "this is a description"),
 						resource.TestCheckResourceAttr("observe_ingest_token.example", "disabled", "false"),
 						resource.TestCheckResourceAttrSet("observe_ingest_token.example", "secret"),
+						resource.TestMatchResourceAttr("observe_ingest_token.example", "token_id", ingestTokenIDPattern),
 					),
 				},
 				{
@@ -74,7 +84,14 @@ func TestIngestTokenRegular(t *testing.T) {
 						resource.TestCheckResourceAttr("observe_ingest_token.example", "description", "this is a new description"),
 						resource.TestCheckResourceAttr("observe_ingest_token.example", "disabled", "true"),
 						resource.TestCheckResourceAttrSet("observe_ingest_token.example", "secret"),
+						resource.TestMatchResourceAttr("observe_ingest_token.example", "token_id", ingestTokenIDPattern),
 					),
+				},
+				{
+					ResourceName:            "observe_ingest_token.example",
+					ImportState:             true,
+					ImportStateVerify:       true,
+					ImportStateVerifyIgnore: []string{"secret"},
 				},
 			},
 		},

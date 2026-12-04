@@ -37,6 +37,7 @@ one workspace, the server automatically assigns the correct workspace.
 - `oid` (String) OID (Observe ID) for this object. This is the canonical identifier that
 should be used when referring to this object in terraform manifests.
 - `secret` (String, Sensitive) Sensitive value used to authenticate payloads into Observe.
+- `token_id` (String) Token ID shown on the Ingest tokens page, which ingest routes match with `meta.token_id`, or with `DATASTREAM_TOKEN_ID` for the `any` type.
 ## Import
 Import is supported using the following syntax:
 ```shell
