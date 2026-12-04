@@ -4,13 +4,13 @@ page_title: "observe_ingest_route Resource - terraform-provider-observe"
 subcategory: ""
 description: |-
   A non-default ingest route that sends matching observations to a source dataset.
-  Terraform does not manage route layout. The route create API always creates disabled routes. When enabled is true, the provider enables the new route with a follow-up update before reading state. Default routes and routes managed by another Observe object are not supported as Terraform resources.
+  Terraform does not manage route layout. The route create API always creates disabled routes. When enabled is true, the provider enables the new route with a follow-up update before reading state. Routes managed by another Observe object are not supported as Terraform resources. Use observe_default_ingest_route to set the destinations of a type's default route.
 ---
 # observe_ingest_route
 
 A non-default ingest route that sends matching observations to a source dataset.
 
-Terraform does not manage route layout. The route create API always creates disabled routes. When `enabled` is true, the provider enables the new route with a follow-up update before reading state. Default routes and routes managed by another Observe object are not supported as Terraform resources.
+Terraform does not manage route layout. The route create API always creates disabled routes. When `enabled` is true, the provider enables the new route with a follow-up update before reading state. Routes managed by another Observe object are not supported as Terraform resources. Use `observe_default_ingest_route` to set the destinations of a type's default route.
 ## Example Usage
 ```terraform
 resource "observe_ingest_route" "logs" {
@@ -33,7 +33,7 @@ resource "observe_ingest_route" "logs_copy" {
 ### Required
 
 - `destination_id` (String) The primary source dataset ID that receives matching observations.
-- `pipeline` (String) A non-empty OPAL match predicate. Empty pipelines identify default routes and are not supported.
+- `pipeline` (String) A non-empty OPAL match predicate. Empty pipelines identify default routes, which `observe_default_ingest_route` manages.
 - `type` (String) The observation type for this route. Changing it creates a replacement route. Accepted values: `otellogs`, `otelmetrics`, `oteltraces`, `prometheus`, `k8sentity`, `any`
 
 ### Optional

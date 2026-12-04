@@ -286,6 +286,7 @@ func Provider() *schema.Provider {
 			"observe_drop_filter":                      resourceDropFilter(),
 			"observe_ingest_route":                     resourceIngestRoute(),
 			"observe_ingest_route_order":               resourceIngestRouteOrder(),
+			"observe_default_ingest_route":             resourceDefaultIngestRoute(),
 			"observe_ingest_token":                     resourceIngestToken(),
 			"observe_inbound_share":                    resourceInboundShare(),
 			"observe_inbound_share_registration_token": resourceInboundShareRegistrationToken(),

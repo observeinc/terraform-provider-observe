@@ -21,7 +21,7 @@ func resourceIngestRouteOrder() *schema.Resource {
 		ReadContext:   resourceIngestRouteOrderRead,
 		UpdateContext: resourceIngestRouteOrderUpdate,
 		DeleteContext: resourceIngestRouteOrderDelete,
-		Importer:      &schema.ResourceImporter{StateContext: resourceIngestRouteOrderImport},
+		Importer:      &schema.ResourceImporter{StateContext: resourceIngestRouteTypeImport},
 		Schema: map[string]*schema.Schema{
 			"type":      {Type: schema.TypeString, Required: true, ForceNew: true, ValidateDiagFunc: validateStringInSlice(ingestRouteTypes, false), Description: describeEnums(ingestRouteTypes, descriptions.Get("ingest_route_order", "schema", "type"))},
 			"route_ids": {Type: schema.TypeList, Required: true, MinItems: 1, Elem: &schema.Schema{Type: schema.TypeString, ValidateDiagFunc: validateID()}, Description: descriptions.Get("ingest_route_order", "schema", "route_ids")},
@@ -78,7 +78,8 @@ func resourceIngestRouteOrderReconcile(ctx context.Context, data *schema.Resourc
 	return diag.Errorf("failed to update ingest route ordering after %d attempts", maxOrderingAttempts)
 }
 
-func resourceIngestRouteOrderImport(ctx context.Context, data *schema.ResourceData, meta interface{}) ([]*schema.ResourceData, error) {
+// resourceIngestRouteTypeImport imports a resource whose ID is its route type.
+func resourceIngestRouteTypeImport(ctx context.Context, data *schema.ResourceData, meta interface{}) ([]*schema.ResourceData, error) {
 	routeType := data.Id()
 	if diags := validateStringInSlice(ingestRouteTypes, false)(routeType, nil); diags.HasError() {
 		return nil, fmt.Errorf("invalid ingest route type %q", routeType)
