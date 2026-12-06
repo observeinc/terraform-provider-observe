@@ -310,7 +310,12 @@ func validateStringIsJSON(i interface{}, path cty.Path) diag.Diagnostics {
 	var j interface{}
 	err := json.Unmarshal([]byte(v), &j)
 	if err != nil {
-		return diag.Errorf("%q contains an invalid JSON: %s", v, err)
+		// never echo v: the attribute may be sensitive
+		return diag.Diagnostics{{
+			Severity:      diag.Error,
+			Summary:       "value contains an invalid JSON: " + err.Error(),
+			AttributePath: path,
+		}}
 	}
 	return nil
 }
