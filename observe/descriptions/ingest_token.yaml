@@ -10,3 +10,6 @@ schema:
     Whether or not the ingest token is disabled.
   secret:
     Sensitive value used to authenticate payloads into Observe.
+  token_id:
+    Token ID shown on the Ingest tokens page, which ingest routes match with `meta.token_id`, or with
+    `DATASTREAM_TOKEN_ID` for the `any` type.
