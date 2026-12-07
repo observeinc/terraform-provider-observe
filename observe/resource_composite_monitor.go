@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
@@ -581,7 +582,7 @@ func compositePriorWebhook(rule map[string]interface{}, recordType string, curre
 		return nil
 	}
 	action, _ := actions[0].(map[string]interface{})
-	if action["type"] != toSnake(recordType) {
+	if priorType, _ := action["type"].(string); !strings.EqualFold(priorType, toSnake(recordType)) {
 		return nil
 	}
 	webhooks, _ := action["webhook"].([]interface{})
@@ -589,7 +590,10 @@ func compositePriorWebhook(rule map[string]interface{}, recordType string, curre
 		return nil
 	}
 	webhook, _ := webhooks[0].(map[string]interface{})
-	if webhook == nil || webhook["method"] != toSnake(derefString(current.Method)) {
+	if webhook == nil {
+		return nil
+	}
+	if priorMethod, _ := webhook["method"].(string); !strings.EqualFold(priorMethod, toSnake(derefString(current.Method))) {
 		return nil
 	}
 	var priorNames, names []string
@@ -597,10 +601,10 @@ func compositePriorWebhook(rule map[string]interface{}, recordType string, curre
 	for _, h := range priorHeaders {
 		m, _ := h.(map[string]interface{})
 		name, _ := m["header"].(string)
-		priorNames = append(priorNames, name)
+		priorNames = append(priorNames, strings.ToLower(name))
 	}
 	for _, h := range current.Headers {
-		names = append(names, h.Header)
+		names = append(names, strings.ToLower(h.Header))
 	}
 	sort.Strings(priorNames)
 	sort.Strings(names)
@@ -616,7 +620,10 @@ func compositePriorWebhook(rule map[string]interface{}, recordType string, curre
 func compositePriorHeaderValue(prior []interface{}, current []rest.MonitorActionWebhookHeader, i int, name string) string {
 	value := func(h interface{}) (string, bool) {
 		m, _ := h.(map[string]interface{})
-		if m == nil || m["header"] != name {
+		if m == nil {
+			return "", false
+		}
+		if header, _ := m["header"].(string); !strings.EqualFold(header, name) {
 			return "", false
 		}
 		v, _ := m["value"].(string)
@@ -629,7 +636,7 @@ func compositePriorHeaderValue(prior []interface{}, current []rest.MonitorAction
 	}
 	count := 0
 	for _, h := range current {
-		if h.Header == name {
+		if strings.EqualFold(h.Header, name) {
 			count++
 		}
 	}

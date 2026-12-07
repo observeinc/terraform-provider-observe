@@ -209,3 +209,37 @@ func TestCompositePriorHeaderValueNeedsUniqueName(t *testing.T) {
 		t.Errorf("duplicate name matched by name: got %q", got)
 	}
 }
+
+func TestCompositeMonitorMaskedWebhookMatchesMethodCaseInsensitively(t *testing.T) {
+	prior := webhookActions("https://hooks.example.com/secret", "secret-key", "{}", "")
+	prior[0].(map[string]interface{})["action"].([]interface{})[0].(map[string]interface{})["webhook"].([]interface{})[0].(map[string]interface{})["method"] = "POST"
+	data := readMaskedComposite(t, prior, maskedSecretPlaceholder, maskedSecretPlaceholder, "{}", `{}`)
+	if got := data.Get("actions.0.action.0.webhook.0.url"); got != "https://hooks.example.com/secret" {
+		t.Errorf("url = %#v, want the configured url", got)
+	}
+	if got := data.Get("actions.0.action.0.webhook.0.headers.0.value"); got != "secret-key" {
+		t.Errorf("header value = %#v, want the configured value", got)
+	}
+}
+
+func TestCompositeMonitorMaskedWebhookMatchesHeaderNamesCaseInsensitively(t *testing.T) {
+	prior := webhookActions("https://hooks.example.com/secret", "secret-key", "{}", "")
+	headers := prior[0].(map[string]interface{})["action"].([]interface{})[0].(map[string]interface{})["webhook"].([]interface{})[0].(map[string]interface{})["headers"].([]interface{})
+	headers[0].(map[string]interface{})["header"] = "x-key"
+	headers[1].(map[string]interface{})["header"] = "X-PLAIN"
+	data := readMaskedComposite(t, prior, maskedSecretPlaceholder, maskedSecretPlaceholder, "{}", `{}`)
+	if got := data.Get("actions.0.action.0.webhook.0.headers.0.value"); got != "secret-key" {
+		t.Errorf("header value = %#v, want the configured value", got)
+	}
+}
+
+func TestCompositePriorHeaderValueIgnoresNameCase(t *testing.T) {
+	prior := []interface{}{map[string]interface{}{"header": "x-key", "value": "1"}}
+	cur := []rest.MonitorActionWebhookHeader{{Header: "X-Key"}}
+	if got := compositePriorHeaderValue(prior, cur, 0, "X-Key"); got != "1" {
+		t.Errorf("same position: got %q", got)
+	}
+	if got := compositePriorHeaderValue(prior, cur, 3, "X-Key"); got != "1" {
+		t.Errorf("by unique name: got %q", got)
+	}
+}
