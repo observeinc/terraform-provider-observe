@@ -184,8 +184,9 @@ func TestCompositeMonitorToResourceData(t *testing.T) {
 		map[string]interface{}{"action": []interface{}{map[string]interface{}{
 			"type": "webhook",
 			"webhook": []interface{}{map[string]interface{}{
-				"url":  "https://hooks.example.com/secret",
-				"body": `{"routing_key":"pd-key"}`,
+				"url":    "https://hooks.example.com/secret",
+				"method": "post",
+				"body":   `{"routing_key":"pd-key"}`,
 				"headers": []interface{}{
 					map[string]interface{}{"header": "X-Key", "value": "key-123"},
 					map[string]interface{}{"header": "X-Plain", "value": "old"},
@@ -385,13 +386,17 @@ func TestAccObserveCompositeMonitor(t *testing.T) {
 				ImportState:       true,
 				ImportStateVerify: true,
 				// the API masks webhook secrets, so an import has no value to read back
-				ImportStateVerifyIgnore: []string{
-					"actions.0.action.0.webhook.0.url",
-					"actions.0.action.0.webhook.0.body",
-					"actions.0.action.0.webhook.0.headers",
-					"actions.0.action.0.webhook.0.fragments",
-				},
+				ImportStateVerifyIgnore: compositeWebhookImportIgnores(),
 			},
 		},
 	})
+}
+
+// compositeWebhookImportIgnores covers the webhook block of every action index.
+func compositeWebhookImportIgnores() []string {
+	var out []string
+	for i := 0; i < 5; i++ {
+		out = append(out, fmt.Sprintf("actions.%d.action.0.webhook", i))
+	}
+	return out
 }

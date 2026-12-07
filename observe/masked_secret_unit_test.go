@@ -24,11 +24,11 @@ func webhookActions(url, keyValue, body, fragments string) []interface{} {
 	}}
 }
 
-func readMaskedComposite(t *testing.T, prior []interface{}, apiURL, apiBody, apiFragments string) *schema.ResourceData {
+func readMaskedComposite(t *testing.T, prior []interface{}, apiURL, apiHeader, apiBody, apiFragments string) *schema.ResourceData {
 	t.Helper()
 	var m rest.CompositeMonitorResource
 	raw := `{"id":"41000100","label":"m","condition":"A","constituents":[],"actions":[{"action":{"id":"41000200","record":{"type":"Webhook","inline":true,"webhook":{"url":` +
-		mustJSON(t, apiURL) + `,"method":"Post","headers":[{"header":"X-Key","value":` + mustJSON(t, apiURL) +
+		mustJSON(t, apiURL) + `,"method":"Post","headers":[{"header":"X-Key","value":` + mustJSON(t, apiHeader) +
 		`},{"header":"X-Plain","value":"plain"}],"body":` + mustJSON(t, apiBody) + `,"fragments":` + apiFragments + `}}},"levels":[],"sendEndNotifications":false}]}`
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func mustJSON(t *testing.T, v interface{}) string {
 
 func TestCompositeMonitorMaskedWebhookKeepsPriorValues(t *testing.T) {
 	prior := webhookActions("https://hooks.example.com/secret", "key-123", `{"text":"hi"}`, `{"a":"b","other":1}`)
-	data := readMaskedComposite(t, prior, maskedSecretPlaceholder, maskedSecretPlaceholder, `{"a":"`+maskedSecretPlaceholder+`","c":"`+maskedSecretPlaceholder+`"}`)
+	data := readMaskedComposite(t, prior, maskedSecretPlaceholder, maskedSecretPlaceholder, maskedSecretPlaceholder, `{"a":"`+maskedSecretPlaceholder+`","c":"`+maskedSecretPlaceholder+`"}`)
 	for key, want := range map[string]string{
 		"actions.0.action.0.webhook.0.url":              "https://hooks.example.com/secret",
 		"actions.0.action.0.webhook.0.headers.0.value":  "key-123",
@@ -73,7 +73,7 @@ func TestCompositeMonitorMaskedWebhookKeepsPriorValues(t *testing.T) {
 
 func TestCompositeMonitorMaskedWebhookWithoutPriorValues(t *testing.T) {
 	// Import: no prior state, so the placeholder must never reach state.
-	data := readMaskedComposite(t, nil, maskedSecretPlaceholder, maskedSecretPlaceholder, `{"a":"`+maskedSecretPlaceholder+`","c":"`+maskedSecretPlaceholder+`"}`)
+	data := readMaskedComposite(t, nil, maskedSecretPlaceholder, maskedSecretPlaceholder, maskedSecretPlaceholder, `{"a":"`+maskedSecretPlaceholder+`","c":"`+maskedSecretPlaceholder+`"}`)
 	for _, key := range []string{
 		"actions.0.action.0.webhook.0.url",
 		"actions.0.action.0.webhook.0.headers.0.value",
@@ -91,10 +91,10 @@ func TestCompositeMonitorMaskedWebhookWithoutPriorValues(t *testing.T) {
 
 func TestCompositeMonitorUnmaskedWebhookTakesAPIValues(t *testing.T) {
 	prior := webhookActions("https://old.example.com", "old", "old", `{"old":1}`)
-	data := readMaskedComposite(t, prior, "https://new.example.com", "new body", `{"new":1}`)
+	data := readMaskedComposite(t, prior, "https://new.example.com", "new-header", "new body", `{"new":1}`)
 	for key, want := range map[string]string{
 		"actions.0.action.0.webhook.0.url":             "https://new.example.com",
-		"actions.0.action.0.webhook.0.headers.0.value": "https://new.example.com",
+		"actions.0.action.0.webhook.0.headers.0.value": "new-header",
 		"actions.0.action.0.webhook.0.body":            "new body",
 	} {
 		if got := data.Get(key); got != want {
@@ -121,6 +121,8 @@ func TestKeepMaskedBody(t *testing.T) {
 		"slack body untouched":   {`{"text":"hi"}`, `{"text":"old"}`, `{"text":"hi"}`},
 		"unmasked key untouched": {`{"routing_key":"real"}`, `{"routing_key":"k"}`, `{"routing_key":"real"}`},
 		"non-JSON untouched":     {`text ` + m, `x`, `text ` + m},
+		"nested and repeated":    {`{"a":{"k":"` + m + `"},"b":["` + m + `"]}`, `{"b":["x"],"a":{"k":"y"}}`, `{"b":["x"],"a":{"k":"y"}}`},
+		"other field changed":    {`{"a":"` + m + `","b":2}`, `{"a":"x","b":1}`, `{"a":"` + m + `","b":2}`},
 	} {
 		if got := keepMaskedBody(c.api, c.prior); got != c.want {
 			t.Errorf("%s: got %q, want %q", name, got, c.want)
@@ -136,6 +138,7 @@ func TestKeepMaskedFragments(t *testing.T) {
 		"no prior drops masked key":   {`{"a":"` + m + `"}`, ``, ``},
 		"unmasked untouched":          {`{ "a": "plain" }`, `{"a":"x"}`, `{ "a": "plain" }`},
 		"non-object untouched":        {`"text"`, ``, `"text"`},
+		"verbatim when equivalent":    {`{"a":"` + m + `","b":"x"}`, `{"b": "x", "a": "a&b"}`, `{"b": "x", "a": "a&b"}`},
 		"non-string prior value kept": {`{"n":"` + m + `"}`, `{"n":3}`, `{"n":3}`},
 	} {
 		if got := keepMaskedFragments(c.api, c.prior); got != c.want {
@@ -167,5 +170,42 @@ func TestCompositeMonitorUpdateRequestSendsConfiguredSecrets(t *testing.T) {
 	}
 	if strings.Contains(string(b), maskedSecretPlaceholder) {
 		t.Errorf("update request contains placeholder: %s", b)
+	}
+}
+
+func TestCompositeMonitorMaskedWebhookIgnoresShiftedPrior(t *testing.T) {
+	// The prior action at index 0 belongs to a different webhook (other method
+	// and headers), as after an out-of-band reorder or removal.
+	prior := webhookActions("https://hooks.example.com/other", "other-key", "{}", "")
+	prior[0].(map[string]interface{})["action"].([]interface{})[0].(map[string]interface{})["webhook"].([]interface{})[0].(map[string]interface{})["method"] = "put"
+	data := readMaskedComposite(t, prior, maskedSecretPlaceholder, maskedSecretPlaceholder, maskedSecretPlaceholder, `{}`)
+	for _, key := range []string{
+		"actions.0.action.0.webhook.0.url",
+		"actions.0.action.0.webhook.0.headers.0.value",
+	} {
+		if got := data.Get(key); got != "" {
+			t.Errorf("%s = %#v, want empty", key, got)
+		}
+	}
+}
+
+func TestCompositePriorHeaderValueNeedsUniqueName(t *testing.T) {
+	prior := []interface{}{
+		map[string]interface{}{"header": "A", "value": "1"},
+		map[string]interface{}{"header": "A", "value": "2"},
+		map[string]interface{}{"header": "B", "value": "3"},
+	}
+	cur := func(names ...string) []rest.MonitorActionWebhookHeader {
+		var out []rest.MonitorActionWebhookHeader
+		for _, n := range names {
+			out = append(out, rest.MonitorActionWebhookHeader{Header: n})
+		}
+		return out
+	}
+	if got := compositePriorHeaderValue(prior, cur("B", "A", "A"), 0, "B"); got != "3" {
+		t.Errorf("unique name moved: got %q", got)
+	}
+	if got := compositePriorHeaderValue(prior, cur("A", "A"), 5, "A"); got != "" {
+		t.Errorf("duplicate name matched by name: got %q", got)
 	}
 }

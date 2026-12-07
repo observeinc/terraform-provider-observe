@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
+	"sort"
 	"strconv"
 	"time"
 
@@ -520,13 +522,13 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule, prior map[strin
 			act["email"] = []interface{}{email}
 		}
 		if w := record.Webhook; w != nil {
-			priorWebhook := compositePriorWebhook(prior)
+			priorWebhook := compositePriorWebhook(prior, record.Type, w)
 			priorHeaders, _ := priorWebhook["headers"].([]interface{})
 			headers := make([]interface{}, 0, len(w.Headers))
 			for i, h := range w.Headers {
 				headers = append(headers, map[string]interface{}{
 					"header": h.Header,
-					"value":  keepIfMasked(h.Value, compositePriorHeaderValue(priorHeaders, i, h.Header)),
+					"value":  keepIfMasked(h.Value, compositePriorHeaderValue(priorHeaders, w.Headers, i, h.Header)),
 				})
 			}
 			priorString := func(key string) string {
@@ -569,24 +571,49 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule, prior map[strin
 }
 
 // compositePriorWebhook returns the webhook block of the inline action of a
-// prior rule, or nil.
-func compositePriorWebhook(rule map[string]interface{}) map[string]interface{} {
+// prior rule, or nil. Actions are paired by position, which stops being valid
+// after an out-of-band reorder, add or remove, so the prior webhook is only
+// returned when its unmasked identity matches the one read from the API: the
+// action type, the method and the set of header names.
+func compositePriorWebhook(rule map[string]interface{}, recordType string, current *rest.MonitorActionWebhook) map[string]interface{} {
 	actions, _ := rule["action"].([]interface{})
 	if len(actions) == 0 {
 		return nil
 	}
 	action, _ := actions[0].(map[string]interface{})
+	if action["type"] != toSnake(recordType) {
+		return nil
+	}
 	webhooks, _ := action["webhook"].([]interface{})
 	if len(webhooks) == 0 {
 		return nil
 	}
 	webhook, _ := webhooks[0].(map[string]interface{})
+	if webhook == nil || webhook["method"] != toSnake(derefString(current.Method)) {
+		return nil
+	}
+	var priorNames, names []string
+	priorHeaders, _ := webhook["headers"].([]interface{})
+	for _, h := range priorHeaders {
+		m, _ := h.(map[string]interface{})
+		name, _ := m["header"].(string)
+		priorNames = append(priorNames, name)
+	}
+	for _, h := range current.Headers {
+		names = append(names, h.Header)
+	}
+	sort.Strings(priorNames)
+	sort.Strings(names)
+	if !reflect.DeepEqual(priorNames, names) {
+		return nil
+	}
 	return webhook
 }
 
 // compositePriorHeaderValue finds the prior value of a header, preferring the
-// header at the same position and falling back to one with the same name.
-func compositePriorHeaderValue(prior []interface{}, i int, name string) string {
+// header at the same position and falling back to one with the same name only
+// when that name is unique among both the prior and the current headers.
+func compositePriorHeaderValue(prior []interface{}, current []rest.MonitorActionWebhookHeader, i int, name string) string {
 	value := func(h interface{}) (string, bool) {
 		m, _ := h.(map[string]interface{})
 		if m == nil || m["header"] != name {
@@ -600,12 +627,23 @@ func compositePriorHeaderValue(prior []interface{}, i int, name string) string {
 			return v
 		}
 	}
-	for _, h := range prior {
-		if v, ok := value(h); ok {
-			return v
+	count := 0
+	for _, h := range current {
+		if h.Header == name {
+			count++
 		}
 	}
-	return ""
+	var found string
+	for _, h := range prior {
+		if v, ok := value(h); ok {
+			count++
+			found = v
+		}
+	}
+	if count != 2 {
+		return ""
+	}
+	return found
 }
 
 func compositeMonitorFlattenFragments(raw json.RawMessage) string {

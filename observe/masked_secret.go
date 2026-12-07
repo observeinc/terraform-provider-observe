@@ -2,6 +2,7 @@ package observe
 
 import (
 	"encoding/json"
+	"reflect"
 	"strconv"
 	"strings"
 )
@@ -33,6 +34,9 @@ func keepMaskedBody(fromAPI, prior string) string {
 	if fromAPI == maskedSecretPlaceholder {
 		return prior
 	}
+	if matchesMaskedJSON(fromAPI, prior) {
+		return prior
+	}
 	quoted := strconv.Quote(maskedSecretPlaceholder)
 	if strings.Count(fromAPI, quoted) != 1 {
 		return fromAPI
@@ -51,6 +55,50 @@ func keepMaskedBody(fromAPI, prior string) string {
 		return ""
 	}
 	return strings.Replace(fromAPI, quoted, string(enc), 1)
+}
+
+// matchesMaskedJSON reports whether api, a JSON document, is prior with some
+// string values replaced by the placeholder. Everything else must be equal, so
+// an out-of-band change to the body is not hidden.
+func matchesMaskedJSON(api, prior string) bool {
+	var a, p interface{}
+	if json.Unmarshal([]byte(api), &a) != nil || json.Unmarshal([]byte(prior), &p) != nil {
+		return false
+	}
+	var match func(a, p interface{}) bool
+	match = func(a, p interface{}) bool {
+		switch av := a.(type) {
+		case string:
+			if av == maskedSecretPlaceholder {
+				_, ok := p.(string)
+				return ok
+			}
+		case map[string]interface{}:
+			pv, ok := p.(map[string]interface{})
+			if !ok || len(av) != len(pv) {
+				return false
+			}
+			for k, v := range av {
+				if pk, ok := pv[k]; !ok || !match(v, pk) {
+					return false
+				}
+			}
+			return true
+		case []interface{}:
+			pv, ok := p.([]interface{})
+			if !ok || len(av) != len(pv) {
+				return false
+			}
+			for i := range av {
+				if !match(av[i], pv[i]) {
+					return false
+				}
+			}
+			return true
+		}
+		return reflect.DeepEqual(a, p)
+	}
+	return match(a, p)
 }
 
 // keepMaskedFragments handles a fragments JSON object, which the API masks
@@ -83,6 +131,11 @@ func keepMaskedFragments(fromAPI, prior string) string {
 	}
 	if len(api) == 0 {
 		return ""
+	}
+	// keep the configured text when it is the same document, so key order and
+	// escaping in config do not show as a diff
+	if reflect.DeepEqual(api, old) {
+		return prior
 	}
 	out, err := json.Marshal(api)
 	if err != nil {
