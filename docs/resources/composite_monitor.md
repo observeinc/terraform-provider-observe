@@ -21,7 +21,9 @@ description: |-
   read back as a placeholder. The provider keeps the values from your configuration and state
   instead, so changes made to these values outside Terraform are not detected. After
   terraform import there are no prior values, so terraform plan shows them changing from
-  empty to the configured values; set them in your configuration and apply once.
+  empty to the configured values; set them in your configuration and apply once. State
+  written by an earlier provider version may hold the placeholder; it is treated the same way,
+  and the next apply replaces it with the configured value.
 ---
 # observe_composite_monitor
 
@@ -46,7 +48,9 @@ of an inline webhook action, and for PagerDuty the routing key in the `body` and
 read back as a placeholder. The provider keeps the values from your configuration and state
 instead, so changes made to these values outside Terraform are not detected. After
 `terraform import` there are no prior values, so `terraform plan` shows them changing from
-empty to the configured values; set them in your configuration and apply once.
+empty to the configured values; set them in your configuration and apply once. State
+written by an earlier provider version may hold the placeholder; it is treated the same way,
+and the next apply replaces it with the configured value.
 ## Example Usage
 ```terraform
 resource "observe_composite_monitor" "example" {
@@ -185,13 +189,13 @@ Optional:
 
 Required:
 
-- `body` (String)
+- `body` (String, Sensitive)
 - `method` (String)
-- `url` (String)
+- `url` (String, Sensitive)
 
 Optional:
 
-- `fragments` (String)
+- `fragments` (String, Sensitive)
 - `headers` (Block List) (see [below for nested schema](#nestedblock--actions--action--webhook--headers))
 
 <a id="nestedblock--actions--action--webhook--headers"></a>
@@ -200,7 +204,7 @@ Optional:
 Required:
 
 - `header` (String)
-- `value` (String)
+- `value` (String, Sensitive)
 
 
 

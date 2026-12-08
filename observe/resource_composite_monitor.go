@@ -451,13 +451,10 @@ func compositeMonitorToResourceData(m *rest.CompositeMonitorResource, data *sche
 	setResourceData("constituents", constituents)
 
 	priorActions, _ := data.Get("actions").([]interface{})
+	priorWebhooks := compositePairPriorWebhooks(m.Actions, priorActions)
 	actions := make([]interface{}, 0, len(m.Actions))
 	for i, a := range m.Actions {
-		var prior map[string]interface{}
-		if i < len(priorActions) {
-			prior, _ = priorActions[i].(map[string]interface{})
-		}
-		rule, err := compositeMonitorFlattenActionRule(a, prior)
+		rule, err := compositeMonitorFlattenActionRule(a, priorWebhooks[i])
 		if err != nil {
 			diags = append(diags, diag.FromErr(err)...)
 			continue
@@ -499,9 +496,10 @@ func compositeMonitorFlattenAlertColumn(c rest.AlertColumn) []interface{} {
 
 // compositeMonitorFlattenActionRule mirrors monitorV2FlattenActionRule for the
 // REST shape. Inline actions are read from the expanded action record. The API
-// masks webhook secrets, so prior (the rule at the same index in state or
-// config) supplies the values to keep wherever the API returns the placeholder.
-func compositeMonitorFlattenActionRule(a rest.MonitorActionRule, prior map[string]interface{}) (map[string]interface{}, error) {
+// masks webhook secrets, so priorWebhook (the webhook block from state or
+// config that was matched to this action, or nil) supplies the values to keep
+// wherever the API returns the placeholder.
+func compositeMonitorFlattenActionRule(a rest.MonitorActionRule, priorWebhook map[string]interface{}) (map[string]interface{}, error) {
 	rule := map[string]interface{}{}
 
 	if record := a.Action.Record; record != nil && record.Inline {
@@ -523,13 +521,16 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule, prior map[strin
 			act["email"] = []interface{}{email}
 		}
 		if w := record.Webhook; w != nil {
-			priorWebhook := compositePriorWebhook(prior, record.Type, w)
 			priorHeaders, _ := priorWebhook["headers"].([]interface{})
+			names := make([]string, 0, len(w.Headers))
+			for _, h := range w.Headers {
+				names = append(names, h.Header)
+			}
 			headers := make([]interface{}, 0, len(w.Headers))
 			for i, h := range w.Headers {
 				headers = append(headers, map[string]interface{}{
 					"header": h.Header,
-					"value":  keepIfMasked(h.Value, compositePriorHeaderValue(priorHeaders, w.Headers, i, h.Header)),
+					"value":  keepIfMasked(h.Value, compositePriorHeaderValue(priorHeaders, names, i, h.Header)),
 				})
 			}
 			priorString := func(key string) string {
@@ -571,12 +572,46 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule, prior map[strin
 	return rule, nil
 }
 
-// compositePriorWebhook returns the webhook block of the inline action of a
-// prior rule, or nil. Actions are paired by position, which stops being valid
-// after an out-of-band reorder, add or remove, so the prior webhook is only
-// returned when its unmasked identity matches the one read from the API: the
-// action type, the method and the set of header names.
-func compositePriorWebhook(rule map[string]interface{}, recordType string, current *rest.MonitorActionWebhook) map[string]interface{} {
+// compositePairPriorWebhooks pairs each inline webhook action read from the
+// API with the webhook block of a prior action, by index of the API actions.
+// The API does not return an identity that survives a save, so a pair is made
+// only when the two agree on everything that is not secret (see
+// compositeWebhookMatches), the prior action is the only one that agrees, and
+// no other API action agrees with it. Anything else gets no prior values: a
+// secret is never restored into a different action, and the plan shows a diff.
+func compositePairPriorWebhooks(actions []rest.MonitorActionRule, prior []interface{}) map[int]map[string]interface{} {
+	candidates := map[int][]int{}
+	claims := map[int]int{}
+	for i, a := range actions {
+		record := a.Action.Record
+		if record == nil || !record.Inline || record.Webhook == nil {
+			continue
+		}
+		for j, p := range prior {
+			rule, _ := p.(map[string]interface{})
+			if compositeWebhookMatches(rule, record.Type, record.Webhook) != nil {
+				candidates[i] = append(candidates[i], j)
+				claims[j]++
+			}
+		}
+	}
+	paired := map[int]map[string]interface{}{}
+	for i, js := range candidates {
+		if len(js) != 1 || claims[js[0]] != 1 {
+			continue
+		}
+		rule, _ := prior[js[0]].(map[string]interface{})
+		paired[i] = compositeWebhookMatches(rule, actions[i].Action.Record.Type, actions[i].Action.Record.Webhook)
+	}
+	return paired
+}
+
+// compositeWebhookMatches returns the webhook block of the inline action of a
+// prior rule when it agrees with the webhook read from the API on everything
+// that is not secret: the action type, the method, the header names and
+// unmasked header values, the body apart from masked values, and the fragment
+// keys and unmasked fragment values. Otherwise it returns nil.
+func compositeWebhookMatches(rule map[string]interface{}, recordType string, current *rest.MonitorActionWebhook) map[string]interface{} {
 	actions, _ := rule["action"].([]interface{})
 	if len(actions) == 0 {
 		return nil
@@ -596,6 +631,7 @@ func compositePriorWebhook(rule map[string]interface{}, recordType string, curre
 	if priorMethod, _ := webhook["method"].(string); !strings.EqualFold(priorMethod, toSnake(derefString(current.Method))) {
 		return nil
 	}
+
 	var priorNames, names []string
 	priorHeaders, _ := webhook["headers"].([]interface{})
 	for _, h := range priorHeaders {
@@ -611,13 +647,59 @@ func compositePriorWebhook(rule map[string]interface{}, recordType string, curre
 	if !reflect.DeepEqual(priorNames, names) {
 		return nil
 	}
+	for _, h := range current.Headers {
+		if h.Value != maskedSecretPlaceholder && !compositePriorHasHeader(priorHeaders, h) {
+			return nil
+		}
+	}
+
+	priorBody, _ := webhook["body"].(string)
+	if body := derefString(current.Body); body != maskedSecretPlaceholder {
+		api, old := decodeJSON(body), decodeJSON(priorBody)
+		switch {
+		case api == nil || old == nil:
+			if body != priorBody {
+				return nil
+			}
+		case !matchesMaskedJSON(api, old):
+			return nil
+		}
+	}
+
+	var api, old map[string]interface{}
+	_ = json.Unmarshal([]byte(compositeMonitorFlattenFragments(current.Fragments)), &api)
+	priorFragments, _ := webhook["fragments"].(string)
+	_ = json.Unmarshal([]byte(priorFragments), &old)
+	if len(api) != len(old) {
+		return nil
+	}
+	for k, v := range api {
+		pv, ok := old[k]
+		if !ok || (v != maskedSecretPlaceholder && !reflect.DeepEqual(v, pv)) {
+			return nil
+		}
+	}
 	return webhook
+}
+
+// compositePriorHasHeader reports whether prior has a header with the name and
+// value of h.
+func compositePriorHasHeader(prior []interface{}, h rest.MonitorActionWebhookHeader) bool {
+	for _, p := range prior {
+		m, _ := p.(map[string]interface{})
+		name, _ := m["header"].(string)
+		value, _ := m["value"].(string)
+		if strings.EqualFold(name, h.Header) && value == h.Value {
+			return true
+		}
+	}
+	return false
 }
 
 // compositePriorHeaderValue finds the prior value of a header, preferring the
 // header at the same position and falling back to one with the same name only
 // when that name is unique among both the prior and the current headers.
-func compositePriorHeaderValue(prior []interface{}, current []rest.MonitorActionWebhookHeader, i int, name string) string {
+func compositePriorHeaderValue(prior []interface{}, current []string, i int, name string) string {
 	value := func(h interface{}) (string, bool) {
 		m, _ := h.(map[string]interface{})
 		if m == nil {
@@ -634,20 +716,21 @@ func compositePriorHeaderValue(prior []interface{}, current []rest.MonitorAction
 			return v
 		}
 	}
-	count := 0
-	for _, h := range current {
-		if strings.EqualFold(h.Header, name) {
-			count++
+	currentCount := 0
+	for _, header := range current {
+		if strings.EqualFold(header, name) {
+			currentCount++
 		}
 	}
+	priorCount := 0
 	var found string
 	for _, h := range prior {
 		if v, ok := value(h); ok {
-			count++
+			priorCount++
 			found = v
 		}
 	}
-	if count != 2 {
+	if currentCount != 1 || priorCount != 1 {
 		return ""
 	}
 	return found

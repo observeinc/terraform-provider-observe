@@ -186,10 +186,10 @@ func TestCompositeMonitorToResourceData(t *testing.T) {
 			"webhook": []interface{}{map[string]interface{}{
 				"url":    "https://hooks.example.com/secret",
 				"method": "post",
-				"body":   `{"routing_key":"pd-key"}`,
+				"body":   `{"routing_key":"pd-key","a":1}`,
 				"headers": []interface{}{
 					map[string]interface{}{"header": "X-Key", "value": "key-123"},
-					map[string]interface{}{"header": "X-Plain", "value": "old"},
+					map[string]interface{}{"header": "X-Plain", "value": "plain"},
 				},
 			}},
 		}}},
@@ -200,7 +200,7 @@ func TestCompositeMonitorToResourceData(t *testing.T) {
 	}
 	for key, want := range map[string]interface{}{
 		"actions.2.action.0.webhook.0.url":             "https://hooks.example.com/secret",
-		"actions.2.action.0.webhook.0.body":            `{"routing_key": "pd-key", "a": 1}`,
+		"actions.2.action.0.webhook.0.body":            `{"routing_key":"pd-key","a":1}`,
 		"actions.2.action.0.webhook.0.headers.0.value": "key-123",
 		"actions.2.action.0.webhook.0.headers.1.value": "plain",
 		"oid":                                  "o:::monitorv2:41000100",
@@ -392,11 +392,13 @@ func TestAccObserveCompositeMonitor(t *testing.T) {
 	})
 }
 
-// compositeWebhookImportIgnores covers the webhook block of every action index.
+// compositeWebhookImportIgnores covers the webhook fields the API masks, for
+// every action index.
 func compositeWebhookImportIgnores() []string {
 	var out []string
 	for i := 0; i < 5; i++ {
-		out = append(out, fmt.Sprintf("actions.%d.action.0.webhook", i))
+		prefix := fmt.Sprintf("actions.%d.action.0.webhook.0.", i)
+		out = append(out, prefix+"url", prefix+"body", prefix+"fragments", prefix+"headers.0.value", prefix+"headers.1.value")
 	}
 	return out
 }

@@ -1,9 +1,9 @@
 package observe
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
-	"strconv"
 	"strings"
 )
 
@@ -16,89 +16,137 @@ import (
 const maskedSecretPlaceholder = "***REDACTED***"
 
 // keepIfMasked returns prior when the API masked the value, and the API value
-// otherwise. Without a prior value (e.g. after import) the empty string is
-// returned: the next plan shows a diff against config, and applying it sends
-// the configured secret.
+// otherwise. A prior value that is itself the placeholder (state written by an
+// older provider) counts as no prior value. Without a prior value (e.g. after
+// import) the empty string is returned: the next plan shows a diff against
+// config, and applying it sends the configured secret.
 func keepIfMasked(fromAPI, prior string) string {
-	if fromAPI == maskedSecretPlaceholder {
-		return prior
+	if fromAPI != maskedSecretPlaceholder {
+		return fromAPI
 	}
-	return fromAPI
+	if prior == maskedSecretPlaceholder {
+		return ""
+	}
+	return prior
+}
+
+// decodeJSON returns the decoded document, or nil when s is not valid JSON.
+func decodeJSON(s string) interface{} {
+	var v interface{}
+	if json.Unmarshal([]byte(s), &v) != nil {
+		return nil
+	}
+	return v
 }
 
 // keepMaskedBody handles a webhook body. It is either the placeholder, or a
-// PagerDuty JSON body whose routing_key value is the placeholder. In the second
-// case the routing key of prior is put back, leaving the rest of the body as the
-// API returned it. Without a prior key the empty string is returned.
+// JSON document with some string values, at any depth, replaced by the
+// placeholder. Each masked value is taken from the same place in prior. When
+// that is not possible the empty string is returned, so the placeholder never
+// reaches state.
 func keepMaskedBody(fromAPI, prior string) string {
 	if fromAPI == maskedSecretPlaceholder {
-		return prior
+		return keepIfMasked(fromAPI, prior)
 	}
-	if matchesMaskedJSON(fromAPI, prior) {
-		return prior
-	}
-	quoted := strconv.Quote(maskedSecretPlaceholder)
-	if strings.Count(fromAPI, quoted) != 1 {
+	if !strings.Contains(fromAPI, maskedSecretPlaceholder) {
 		return fromAPI
 	}
-	var api, old map[string]interface{}
-	if json.Unmarshal([]byte(fromAPI), &api) != nil || api["routing_key"] != maskedSecretPlaceholder {
+	api := decodeJSON(fromAPI)
+	if api == nil {
 		return fromAPI
 	}
-	_ = json.Unmarshal([]byte(prior), &old)
-	key, ok := old["routing_key"].(string)
-	if !ok || key == maskedSecretPlaceholder {
+	old := decodeJSON(prior)
+	if matchesMaskedJSON(api, old) {
+		return prior
+	}
+	restored, ok := restoreMasked(api, old)
+	if !ok {
 		return ""
 	}
-	enc, err := json.Marshal(key)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(restored) != nil {
 		return ""
 	}
-	return strings.Replace(fromAPI, quoted, string(enc), 1)
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
-// matchesMaskedJSON reports whether api, a JSON document, is prior with some
-// string values replaced by the placeholder. Everything else must be equal, so
-// an out-of-band change to the body is not hidden.
-func matchesMaskedJSON(api, prior string) bool {
-	var a, p interface{}
-	if json.Unmarshal([]byte(api), &a) != nil || json.Unmarshal([]byte(prior), &p) != nil {
-		return false
-	}
-	var match func(a, p interface{}) bool
-	match = func(a, p interface{}) bool {
-		switch av := a.(type) {
-		case string:
-			if av == maskedSecretPlaceholder {
-				_, ok := p.(string)
-				return ok
-			}
-		case map[string]interface{}:
-			pv, ok := p.(map[string]interface{})
-			if !ok || len(av) != len(pv) {
-				return false
-			}
-			for k, v := range av {
-				if pk, ok := pv[k]; !ok || !match(v, pk) {
-					return false
-				}
-			}
-			return true
-		case []interface{}:
-			pv, ok := p.([]interface{})
-			if !ok || len(av) != len(pv) {
-				return false
-			}
-			for i := range av {
-				if !match(av[i], pv[i]) {
-					return false
-				}
-			}
-			return true
+// restoreMasked returns api with every placeholder string replaced by the
+// string at the same path in prior. It fails when there is no such string.
+func restoreMasked(api, prior interface{}) (interface{}, bool) {
+	switch av := api.(type) {
+	case string:
+		if av != maskedSecretPlaceholder {
+			return av, true
 		}
-		return reflect.DeepEqual(a, p)
+		pv, ok := prior.(string)
+		return pv, ok && pv != maskedSecretPlaceholder
+	case map[string]interface{}:
+		pv, _ := prior.(map[string]interface{})
+		out := make(map[string]interface{}, len(av))
+		for k, v := range av {
+			r, ok := restoreMasked(v, pv[k])
+			if !ok {
+				return nil, false
+			}
+			out[k] = r
+		}
+		return out, true
+	case []interface{}:
+		pv, _ := prior.([]interface{})
+		out := make([]interface{}, len(av))
+		for i, v := range av {
+			var p interface{}
+			if i < len(pv) {
+				p = pv[i]
+			}
+			r, ok := restoreMasked(v, p)
+			if !ok {
+				return nil, false
+			}
+			out[i] = r
+		}
+		return out, true
 	}
-	return match(a, p)
+	return api, true
+}
+
+// matchesMaskedJSON reports whether api, a decoded JSON document, is prior with
+// some string values replaced by the placeholder. Everything else must be
+// equal, so an out-of-band change to the body is not hidden. A prior value
+// that is itself the placeholder does not match.
+func matchesMaskedJSON(a, p interface{}) bool {
+	switch av := a.(type) {
+	case string:
+		if av == maskedSecretPlaceholder {
+			ps, ok := p.(string)
+			return ok && ps != maskedSecretPlaceholder
+		}
+	case map[string]interface{}:
+		pv, ok := p.(map[string]interface{})
+		if !ok || len(av) != len(pv) {
+			return false
+		}
+		for k, v := range av {
+			if pk, ok := pv[k]; !ok || !matchesMaskedJSON(v, pk) {
+				return false
+			}
+		}
+		return true
+	case []interface{}:
+		pv, ok := p.([]interface{})
+		if !ok || len(av) != len(pv) {
+			return false
+		}
+		for i := range av {
+			if !matchesMaskedJSON(av[i], pv[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	return reflect.DeepEqual(a, p)
 }
 
 // keepMaskedFragments handles a fragments JSON object, which the API masks
@@ -120,7 +168,7 @@ func keepMaskedFragments(fromAPI, prior string) string {
 			continue
 		}
 		masked = true
-		if pv, ok := old[k]; ok {
+		if pv, ok := old[k]; ok && pv != maskedSecretPlaceholder {
 			api[k] = pv
 		} else {
 			delete(api, k)
@@ -131,11 +179,6 @@ func keepMaskedFragments(fromAPI, prior string) string {
 	}
 	if len(api) == 0 {
 		return ""
-	}
-	// keep the configured text when it is the same document, so key order and
-	// escaping in config do not show as a diff
-	if reflect.DeepEqual(api, old) {
-		return prior
 	}
 	out, err := json.Marshal(api)
 	if err != nil {

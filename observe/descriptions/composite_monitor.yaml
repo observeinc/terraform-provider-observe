@@ -20,7 +20,9 @@ description: |
   read back as a placeholder. The provider keeps the values from your configuration and state
   instead, so changes made to these values outside Terraform are not detected. After
   `terraform import` there are no prior values, so `terraform plan` shows them changing from
-  empty to the configured values; set them in your configuration and apply once.
+  empty to the configured values; set them in your configuration and apply once. State
+  written by an earlier provider version may hold the placeholder; it is treated the same way,
+  and the next apply replaces it with the configured value.
 
 schema:
   name: |

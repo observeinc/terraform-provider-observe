@@ -113,18 +113,21 @@ func monitorV2WebhookActionInput() *schema.Resource {
 				Elem:     monitorV2WebhookHeaderInput(),
 			},
 			"body": { // String
-				Type:     schema.TypeString,
-				Required: true,
+				Type:      schema.TypeString,
+				Required:  true,
+				Sensitive: true,
 			},
 			"fragments": { // JsonObject
 				Type:             schema.TypeString,
 				ValidateDiagFunc: validateStringIsJSON,
 				DiffSuppressFunc: diffSuppressJSON,
 				Optional:         true,
+				Sensitive:        true,
 			},
 			"url": { // String!
-				Type:     schema.TypeString,
-				Required: true,
+				Type:      schema.TypeString,
+				Required:  true,
+				Sensitive: true,
 			},
 			"method": { // MonitorV2HttpType!
 				Type:             schema.TypeString,
@@ -144,8 +147,9 @@ func monitorV2WebhookHeaderInput() *schema.Resource {
 				Required: true,
 			},
 			"value": { // String!
-				Type:     schema.TypeString,
-				Required: true,
+				Type:      schema.TypeString,
+				Required:  true,
+				Sensitive: true,
 			},
 		},
 	}
@@ -250,7 +254,8 @@ func monitorV2ActionToResourceData(action *gql.MonitorV2Action, data *schema.Res
 	}
 
 	if action.Webhook != nil {
-		if err := data.Set("webhook", monitorV2FlattenWebhookAction(*action.Webhook)); err != nil {
+		priorWebhook, _ := data.Get("webhook").([]interface{})
+		if err := data.Set("webhook", monitorV2FlattenWebhookAction(*action.Webhook, priorWebhook)); err != nil {
 			diags = append(diags, diag.FromErr(err)...)
 		}
 	}
@@ -290,10 +295,15 @@ func monitorV2FlattenEmailAction(gqlEmail gql.MonitorV2EmailAction) []interface{
 	return []interface{}{email}
 }
 
-func monitorV2FlattenWebhookAction(gqlWebhook gql.MonitorV2WebhookAction) []interface{} {
+// monitorV2FlattenWebhookAction flattens a webhook action. The API masks the
+// value of a redacted header, so prior (the webhook block in state or config,
+// or nil) supplies the value to keep.
+func monitorV2FlattenWebhookAction(gqlWebhook gql.MonitorV2WebhookAction, prior []interface{}) []interface{} {
+	priorWebhook, _ := firstMap(prior)
 	webhook := make(map[string]interface{})
 	if len(gqlWebhook.Headers) > 0 {
-		webhook["headers"] = monitorV2FlattenWebhookHeaders(gqlWebhook.Headers)
+		priorHeaders, _ := priorWebhook["headers"].([]interface{})
+		webhook["headers"] = monitorV2FlattenWebhookHeaders(gqlWebhook.Headers, priorHeaders)
 	}
 	if gqlWebhook.Fragments != nil {
 		webhook["fragments"] = gqlWebhook.Fragments.String()
@@ -305,20 +315,27 @@ func monitorV2FlattenWebhookAction(gqlWebhook gql.MonitorV2WebhookAction) []inte
 	return []interface{}{webhook}
 }
 
-func monitorV2FlattenWebhookHeaders(gqlHeaders []gql.MonitorV2WebhookHeader) []interface{} {
-	var headers []interface{}
-	for _, gqlHeader := range gqlHeaders {
-		headers = append(headers, monitorV2FlattenWebhookHeader(gqlHeader))
+func firstMap(l []interface{}) (map[string]interface{}, bool) {
+	if len(l) == 0 {
+		return nil, false
 	}
-	return headers
+	m, ok := l[0].(map[string]interface{})
+	return m, ok
 }
 
-func monitorV2FlattenWebhookHeader(gqlHeader gql.MonitorV2WebhookHeader) interface{} {
-	header := map[string]interface{}{
-		"header": gqlHeader.Header,
-		"value":  gqlHeader.Value,
+func monitorV2FlattenWebhookHeaders(gqlHeaders []gql.MonitorV2WebhookHeader, prior []interface{}) []interface{} {
+	names := make([]string, 0, len(gqlHeaders))
+	for _, h := range gqlHeaders {
+		names = append(names, h.Header)
 	}
-	return header
+	var headers []interface{}
+	for i, gqlHeader := range gqlHeaders {
+		headers = append(headers, map[string]interface{}{
+			"header": gqlHeader.Header,
+			"value":  keepIfMasked(gqlHeader.Value, compositePriorHeaderValue(prior, names, i, gqlHeader.Header)),
+		})
+	}
+	return headers
 }
 
 func newMonitorV2ActionInput(path string, data *schema.ResourceData) (input *gql.MonitorV2ActionInput, diags diag.Diagnostics) {

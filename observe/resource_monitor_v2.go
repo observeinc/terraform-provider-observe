@@ -1263,7 +1263,7 @@ func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, gql
 			actMap["email"] = monitorV2FlattenEmailAction(*action.Email)
 		}
 		if action.Webhook != nil {
-			actMap["webhook"] = monitorV2FlattenWebhookAction(*action.Webhook)
+			actMap["webhook"] = monitorV2FlattenWebhookAction(*action.Webhook, nil)
 		}
 		if action.Description != nil {
 			actMap["description"] = *action.Description
