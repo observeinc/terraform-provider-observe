@@ -32,6 +32,9 @@ type ReferenceTableMetadataInput struct {
 	Description *string   `json:"description,omitempty"`
 	PrimaryKey  *[]string `json:"primaryKey,omitempty"`
 	LabelField  *string   `json:"labelField,omitempty"`
+	// ObjectTags is accepted only by the metadata PATCH. It replaces the whole tag set when non-nil,
+	// and an empty map clears it. A nil value is omitted and leaves the tags unchanged.
+	ObjectTags *map[string][]string `json:"objectTags,omitempty"`
 }
 
 type ReferenceTable struct {

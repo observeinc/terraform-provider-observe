@@ -24,6 +24,10 @@ func TestAccObserveDataSourceReferenceTable(t *testing.T) {
 					description = "test"
 					primary_key = ["state_code"]
 					label_field = "state"
+					object_tags = {
+						env  = "e2e"
+						team = "ingest,platform"
+					}
 				}
 
 				data "observe_reference_table" "by_id" {
@@ -52,6 +56,9 @@ func TestAccObserveDataSourceReferenceTable(t *testing.T) {
 					resource.TestCheckResourceAttr("data.observe_reference_table.by_label", "primary_key.0", "state_code"),
 					resource.TestCheckResourceAttr("data.observe_reference_table.by_id", "label_field", "state"),
 					resource.TestCheckResourceAttr("data.observe_reference_table.by_label", "label_field", "state"),
+					resource.TestCheckResourceAttr("data.observe_reference_table.by_id", "object_tags.env", "e2e"),
+					resource.TestCheckResourceAttr("data.observe_reference_table.by_id", "object_tags.team", "ingest,platform"),
+					resource.TestCheckResourceAttr("data.observe_reference_table.by_label", "object_tags.env", "e2e"),
 				),
 			},
 		},

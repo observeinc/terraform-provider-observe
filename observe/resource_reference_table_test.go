@@ -25,11 +25,18 @@ func TestAccObserveReferenceTable(t *testing.T) {
 					description = "test"
 					primary_key = ["state_code"]
 					label_field = "state"
+					object_tags = {
+						env  = "e2e"
+						team = "ingest,platform"
+					}
 				}
 				`, randomPrefix1),
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr("observe_reference_table.example", "label", randomPrefix1),
 					resource.TestCheckResourceAttr("observe_reference_table.example", "description", "test"),
+					resource.TestCheckResourceAttr("observe_reference_table.example", "object_tags.%", "2"),
+					resource.TestCheckResourceAttr("observe_reference_table.example", "object_tags.env", "e2e"),
+					resource.TestCheckResourceAttr("observe_reference_table.example", "object_tags.team", "ingest,platform"),
 					resource.TestCheckResourceAttr("observe_reference_table.example", "primary_key.0", "state_code"),
 					resource.TestCheckResourceAttr("observe_reference_table.example", "label_field", "state"),
 					resource.TestCheckResourceAttr("observe_reference_table.example", "checksum", "93dc3e9f2c6e30cd956eb062c18112eb"),
@@ -58,11 +65,16 @@ func TestAccObserveReferenceTable(t *testing.T) {
 					description = "hello world!"
 					primary_key = ["col1", "col2"]
 					label_field = "col3"
+					object_tags = {
+						env  = "e2e"
+						team = "ingest,platform"
+					}
 				}
 				`, randomPrefix1),
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr("observe_reference_table.example", "label", randomPrefix1),
 					resource.TestCheckResourceAttr("observe_reference_table.example", "description", "hello world!"),
+					resource.TestCheckResourceAttr("observe_reference_table.example", "object_tags.%", "2"),
 					resource.TestCheckResourceAttr("observe_reference_table.example", "primary_key.0", "col1"),
 					resource.TestCheckResourceAttr("observe_reference_table.example", "primary_key.1", "col2"),
 					resource.TestCheckResourceAttr("observe_reference_table.example", "label_field", "col3"),
@@ -80,11 +92,16 @@ func TestAccObserveReferenceTable(t *testing.T) {
 					description = "updated description"
 					primary_key = ["col1", "col2"]
 					label_field = "col3"
+					object_tags = {
+						env = "prod"
+					}
 				}
 				`, randomPrefix2),
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr("observe_reference_table.example", "label", randomPrefix2),
 					resource.TestCheckResourceAttr("observe_reference_table.example", "description", "updated description"),
+					resource.TestCheckResourceAttr("observe_reference_table.example", "object_tags.%", "1"),
+					resource.TestCheckResourceAttr("observe_reference_table.example", "object_tags.env", "prod"),
 					resource.TestCheckResourceAttr("observe_reference_table.example", "primary_key.0", "col1"),
 					resource.TestCheckResourceAttr("observe_reference_table.example", "primary_key.1", "col2"),
 					resource.TestCheckResourceAttr("observe_reference_table.example", "label_field", "col3"),
@@ -103,6 +120,7 @@ func TestAccObserveReferenceTable(t *testing.T) {
 				`, randomPrefix2),
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr("observe_reference_table.example", "description", ""),
+					resource.TestCheckResourceAttr("observe_reference_table.example", "object_tags.%", "0"),
 				),
 			},
 			// Import reads primary_key and label_field back, so an imported table

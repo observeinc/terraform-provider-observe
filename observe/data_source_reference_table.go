@@ -79,6 +79,7 @@ func dataSourceReferenceTable() *schema.Resource {
 				Elem:        &schema.Schema{Type: schema.TypeString},
 				Description: descriptions.Get("reference_table", "schema", "primary_key"),
 			},
+			"object_tags": objectTagsSchemaFieldComputed(),
 			"label_field": {
 				Type:        schema.TypeString,
 				Computed:    true,

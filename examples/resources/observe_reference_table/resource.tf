@@ -6,6 +6,10 @@ resource "observe_reference_table" "example" {
   primary_key = ["state_code"]
   label_field = "state_name"
 
+  object_tags = {
+    team = "platform"
+  }
+
   schema {
     name = "state_code"
     type = "string"
