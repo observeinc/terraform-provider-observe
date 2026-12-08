@@ -576,7 +576,7 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule, priorWebhook ma
 // API with the webhook block of a prior action, by index of the API actions.
 // The API does not return an identity that survives a save, so a pair is made
 // only when the two agree on everything that is not secret (see
-// compositeWebhookMatches), the prior action is the only one that agrees, and
+// compositeRuleMatches and compositeWebhookMatches), the prior action is the only one that agrees, and
 // no other API action agrees with it. Anything else gets no prior values: a
 // secret is never restored into a different action, and the plan shows a diff.
 func compositePairPriorWebhooks(actions []rest.MonitorActionRule, prior []interface{}) map[int]map[string]interface{} {
@@ -589,7 +589,7 @@ func compositePairPriorWebhooks(actions []rest.MonitorActionRule, prior []interf
 		}
 		for j, p := range prior {
 			rule, _ := p.(map[string]interface{})
-			if compositeWebhookMatches(rule, record.Type, record.Webhook) != nil {
+			if compositeRuleMatches(rule, a) && compositeWebhookMatches(rule, record.Type, record.Webhook) != nil {
 				candidates[i] = append(candidates[i], j)
 				claims[j]++
 			}
@@ -604,6 +604,39 @@ func compositePairPriorWebhooks(actions []rest.MonitorActionRule, prior []interf
 		paired[i] = compositeWebhookMatches(rule, actions[i].Action.Record.Type, actions[i].Action.Record.Webhook)
 	}
 	return paired
+}
+
+// compositeRuleMatches reports whether a prior rule agrees with the rule read
+// from the API on its levels, end notifications and reminder interval.
+func compositeRuleMatches(rule map[string]interface{}, a rest.MonitorActionRule) bool {
+	sorted := func(levels []string) []string {
+		out := make([]string, 0, len(levels))
+		for _, l := range levels {
+			out = append(out, strings.ToLower(toSnake(l)))
+		}
+		sort.Strings(out)
+		return out
+	}
+	var priorLevels []string
+	priorList, _ := rule["levels"].([]interface{})
+	for _, l := range priorList {
+		s, _ := l.(string)
+		priorLevels = append(priorLevels, s)
+	}
+	if !reflect.DeepEqual(sorted(priorLevels), sorted(a.Levels)) {
+		return false
+	}
+	if priorEnd, _ := rule["send_end_notifications"].(bool); priorEnd != a.SendEndNotifications {
+		return false
+	}
+	var priorInterval, interval time.Duration
+	if s, _ := rule["send_reminders_interval"].(string); s != "" {
+		priorInterval, _ = time.ParseDuration(s)
+	}
+	if a.SendRemindersIntervalSeconds != nil {
+		interval = time.Duration(*a.SendRemindersIntervalSeconds * float64(time.Second))
+	}
+	return priorInterval == interval
 }
 
 // compositeWebhookMatches returns the webhook block of the inline action of a

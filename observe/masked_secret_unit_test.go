@@ -363,3 +363,31 @@ func TestMonitorV2FlattenWebhookActionKeepsMaskedHeader(t *testing.T) {
 		t.Errorf("without prior: got %q, want empty", got)
 	}
 }
+
+// Webhooks of the same shape that differ in their levels are told apart, so
+// each keeps its own secrets.
+func TestCompositeMonitorMaskedWebhookSeparatedByLevels(t *testing.T) {
+	a := webhookActions("https://hooks.example.com/critical", "key-a", "{}", "")
+	b := webhookActions("https://hooks.example.com/warning", "key-b", "{}", "")
+	a[0].(map[string]interface{})["levels"] = []interface{}{"critical"}
+	b[0].(map[string]interface{})["levels"] = []interface{}{"warning"}
+	raw := func(id, level string) string {
+		return `{"action":{"id":"` + id + `","record":{"type":"Webhook","inline":true,"webhook":{"url":"` + maskedSecretPlaceholder + `","method":"Post","headers":[{"header":"X-Key","value":"` + maskedSecretPlaceholder + `"},{"header":"X-Plain","value":"plain"}],"body":"{}"}}},"levels":["` + level + `"],"sendEndNotifications":false}`
+	}
+	var m rest.CompositeMonitorResource
+	if err := json.Unmarshal([]byte(`{"id":"1","label":"m","condition":"A","constituents":[],"actions":[`+raw("1", "Warning")+`,`+raw("2", "Critical")+`]}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	data := schema.TestResourceDataRaw(t, resourceCompositeMonitor().Schema, map[string]interface{}{"actions": append(a, b...)})
+	if diags := compositeMonitorToResourceData(&m, data); diags.HasError() {
+		t.Fatal(diags)
+	}
+	for key, want := range map[string]string{
+		"actions.0.action.0.webhook.0.url": "https://hooks.example.com/warning",
+		"actions.1.action.0.webhook.0.url": "https://hooks.example.com/critical",
+	} {
+		if got := data.Get(key); got != want {
+			t.Errorf("%s = %#v, want %#v", key, got, want)
+		}
+	}
+}
