@@ -23,7 +23,12 @@ description: |-
   terraform import there are no prior values, so terraform plan shows them changing from
   empty to the configured values; set them in your configuration and apply once. State
   written by an earlier provider version may hold the placeholder; it is treated the same way,
-  and the next apply replaces it with the configured value.
+  and the next apply replaces it with the configured value. Inline webhooks are matched to
+  their stored values by the id the API gives each inline action, which the provider keeps in
+  state. If that id is lost or changes outside Terraform, a webhook is matched only when no
+  other webhook has the same levels, method, header names and body: webhooks that differ
+  only in their secrets are then left empty, and the plan shows them changing until they are
+  applied again.
 ---
 # observe_composite_monitor
 
@@ -155,6 +160,10 @@ Optional:
 - `oid` (String) The OID of this shared action. This should be used for existing shared actions.
 - `send_end_notifications` (Boolean) If true, notifications will be sent if the monitor stops triggering.
 - `send_reminders_interval` (String) Determines how frequently you will be reminded of an ongoing alert.
+
+Read-Only:
+
+- `inline_action_id` (String) The API id of an inline action. It changes whenever the inline actions are recreated.
 
 <a id="nestedblock--actions--action"></a>
 ### Nested Schema for `actions.action`

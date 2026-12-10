@@ -53,7 +53,7 @@ func keepMaskedBody(fromAPI, prior string) string {
 	}
 	api := decodeJSON(fromAPI)
 	if api == nil {
-		return fromAPI
+		return ""
 	}
 	old := decodeJSON(prior)
 	if matchesMaskedJSON(api, old) {

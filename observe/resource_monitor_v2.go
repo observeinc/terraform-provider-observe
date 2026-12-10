@@ -3,6 +3,8 @@ package observe
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"sort"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	gql "github.com/observeinc/terraform-provider-observe/client/meta"
 	"github.com/observeinc/terraform-provider-observe/client/meta/types"
 	"github.com/observeinc/terraform-provider-observe/client/oid"
+	"github.com/observeinc/terraform-provider-observe/client/rest"
 	"github.com/observeinc/terraform-provider-observe/observe/descriptions"
 )
 
@@ -1174,7 +1177,8 @@ func monitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2, data *
 	}
 
 	if len(monitor.ActionRules) > 0 {
-		if err := data.Set("actions", monitorV2FlattenActionRules(ctx, client, monitor.ActionRules)); err != nil {
+		priorActions, _ := data.Get("actions").([]interface{})
+		if err := data.Set("actions", monitorV2FlattenActionRules(ctx, client, monitor.ActionRules, priorActions)); err != nil {
 			diags = append(diags, diag.FromErr(err)...)
 		}
 	}
@@ -1231,15 +1235,114 @@ func monitorV2FlattenRule(gqlRule gql.MonitorV2Rule) interface{} {
 	return rule
 }
 
-func monitorV2FlattenActionRules(ctx context.Context, client *observe.Client, gqlActionRules []gql.MonitorV2ActionRule) []interface{} {
+func monitorV2FlattenActionRules(ctx context.Context, client *observe.Client, gqlActionRules []gql.MonitorV2ActionRule, prior []interface{}) []interface{} {
+	// An inline action is not part of the rule, so it is read separately.
+	// The API masks webhook header values, so each webhook is paired with a
+	// prior one before any rule is flattened.
+	inline := make([]*gql.MonitorV2Action, len(gqlActionRules))
+	for i, gqlActionRule := range gqlActionRules {
+		if gqlActionRule.Definition.Inline != nil && *gqlActionRule.Definition.Inline {
+			if action, err := client.GetMonitorV2Action(ctx, oid.MonitorV2ActionOid(gqlActionRule.ActionID).String()); err == nil {
+				inline[i] = action
+			}
+		}
+	}
+	priorWebhooks := monitorV2PairPriorWebhooks(gqlActionRules, inline, prior)
 	var actionRules []interface{}
-	for _, gqlActionRule := range gqlActionRules {
-		actionRules = append(actionRules, monitorV2FlattenActionRule(ctx, client, gqlActionRule))
+	for i, gqlActionRule := range gqlActionRules {
+		actionRules = append(actionRules, monitorV2FlattenActionRule(gqlActionRule, inline[i], priorWebhooks[i]))
 	}
 	return actionRules
 }
 
-func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, gqlActionRule gql.MonitorV2ActionRule) interface{} {
+// monitorV2PairPriorWebhooks pairs the inline webhook actions read from the
+// API with the webhook blocks of the prior actions, keyed by the index of the
+// API rule. A pair is made only when the two agree on everything that is not
+// masked (levels, url, method, header names and unmasked header values) and
+// each is the only one that agrees with the other. Anything else gets no prior
+// values, so a secret never moves to a different action.
+func monitorV2PairPriorWebhooks(rules []gql.MonitorV2ActionRule, actions []*gql.MonitorV2Action, prior []interface{}) map[int][]interface{} {
+	candidates := map[int][]int{}
+	claims := map[int]int{}
+	for i, action := range actions {
+		if action == nil || action.Webhook == nil {
+			continue
+		}
+		for j, p := range prior {
+			if monitorV2WebhookAgrees(rules[i], *action.Webhook, p) {
+				candidates[i] = append(candidates[i], j)
+				claims[j]++
+			}
+		}
+	}
+	paired := map[int][]interface{}{}
+	for i, js := range candidates {
+		if len(js) != 1 || claims[js[0]] != 1 {
+			continue
+		}
+		rule, _ := prior[js[0]].(map[string]interface{})
+		act, _ := firstMap(asList(rule["action"]))
+		paired[i] = asList(act["webhook"])
+	}
+	return paired
+}
+
+func asList(v interface{}) []interface{} {
+	l, _ := v.([]interface{})
+	return l
+}
+
+func monitorV2WebhookAgrees(rule gql.MonitorV2ActionRule, current gql.MonitorV2WebhookAction, prior interface{}) bool {
+	priorRule, _ := prior.(map[string]interface{})
+	act, _ := firstMap(asList(priorRule["action"]))
+	webhook, _ := firstMap(asList(act["webhook"]))
+	if webhook == nil {
+		return false
+	}
+	var levels, priorLevels []string
+	for _, l := range rule.Levels {
+		levels = append(levels, toSnake(string(l)))
+	}
+	for _, l := range asList(priorRule["levels"]) {
+		s, _ := l.(string)
+		priorLevels = append(priorLevels, s)
+	}
+	sort.Strings(levels)
+	sort.Strings(priorLevels)
+	if !reflect.DeepEqual(levels, priorLevels) {
+		return false
+	}
+	if url, _ := webhook["url"].(string); url != current.Url {
+		return false
+	}
+	if method, _ := webhook["method"].(string); !strings.EqualFold(method, toSnake(string(current.Method))) {
+		return false
+	}
+	priorHeaders := asList(webhook["headers"])
+	if len(priorHeaders) != len(current.Headers) {
+		return false
+	}
+	var names, priorNames []string
+	for _, h := range current.Headers {
+		names = append(names, strings.ToLower(h.Header))
+		if h.Value != maskedSecretPlaceholder && !compositePriorHasHeader(priorHeaders, rest.MonitorActionWebhookHeader{Header: h.Header, Value: h.Value}) {
+			return false
+		}
+	}
+	for _, h := range priorHeaders {
+		m, _ := h.(map[string]interface{})
+		name, _ := m["header"].(string)
+		priorNames = append(priorNames, strings.ToLower(name))
+	}
+	sort.Strings(names)
+	sort.Strings(priorNames)
+	return reflect.DeepEqual(names, priorNames)
+}
+
+// monitorV2FlattenActionRule flattens a rule. action is the inline action read
+// for it (nil for a shared action or when the read failed) and priorWebhook
+// the webhook block matched to it, or nil.
+func monitorV2FlattenActionRule(gqlActionRule gql.MonitorV2ActionRule, action *gql.MonitorV2Action, priorWebhook []interface{}) interface{} {
 	rules := map[string]interface{}{}
 
 	if gqlActionRule.Definition.Inline == nil || !*gqlActionRule.Definition.Inline {
@@ -1252,8 +1355,7 @@ func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, gql
 
 		// This is an inline/private action. We don't (yet?) get everything we want to populate in the
 		// response so we have to do a read to get this.
-		action, err := client.GetMonitorV2Action(ctx, oid.MonitorV2ActionOid(gqlActionRule.ActionID).String())
-		if err != nil {
+		if action == nil {
 			return rules
 		}
 
@@ -1263,7 +1365,7 @@ func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, gql
 			actMap["email"] = monitorV2FlattenEmailAction(*action.Email)
 		}
 		if action.Webhook != nil {
-			actMap["webhook"] = monitorV2FlattenWebhookAction(*action.Webhook, nil)
+			actMap["webhook"] = monitorV2FlattenWebhookAction(*action.Webhook, priorWebhook)
 		}
 		if action.Description != nil {
 			actMap["description"] = *action.Description

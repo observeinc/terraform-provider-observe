@@ -88,7 +88,7 @@ func resourceCompositeMonitor() *schema.Resource {
 			"actions": {
 				Type:        schema.TypeList,
 				Optional:    true,
-				Elem:        monitorV2ActionRuleResource(),
+				Elem:        compositeMonitorActionRuleResource(),
 				Description: descriptions.Get("composite_monitor", "schema", "actions", "description"),
 			},
 			"custom_variables": {
@@ -117,6 +117,19 @@ func resourceCompositeMonitor() *schema.Resource {
 	}
 }
 
+// compositeMonitorActionRuleResource is the shared action rule schema plus the
+// API id of an inline action, which is how a webhook is found again after a
+// refresh.
+func compositeMonitorActionRuleResource() *schema.Resource {
+	r := monitorV2ActionRuleResource()
+	r.Schema["inline_action_id"] = &schema.Schema{
+		Type:        schema.TypeString,
+		Computed:    true,
+		Description: descriptions.Get("composite_monitor", "schema", "actions", "inline_action_id"),
+	}
+	return r
+}
+
 func resourceCompositeMonitorCreate(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
 	client := meta.(*observe.Client)
 	req, diags := newCompositeMonitorCreateRequest(data)
@@ -130,10 +143,16 @@ func resourceCompositeMonitorCreate(ctx context.Context, data *schema.ResourceDa
 	}
 	data.SetId(result.Id)
 	diags = append(diags, compositeMonitorWarningDiags(result.Warnings)...)
-	return append(diags, resourceCompositeMonitorRead(ctx, data, meta)...)
+	return append(diags, compositeMonitorReadState(ctx, data, meta, true)...)
 }
 
 func resourceCompositeMonitorRead(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
+	return compositeMonitorReadState(ctx, data, meta, false)
+}
+
+// compositeMonitorReadState reads the monitor into data. afterApply says that
+// the actions in data are the ones just sent rather than the ones in state.
+func compositeMonitorReadState(ctx context.Context, data *schema.ResourceData, meta interface{}, afterApply bool) (diags diag.Diagnostics) {
 	client := meta.(*observe.Client)
 	result, err := client.GetCompositeMonitor(ctx, data.Id())
 	if err != nil {
@@ -143,7 +162,7 @@ func resourceCompositeMonitorRead(ctx context.Context, data *schema.ResourceData
 		}
 		return compositeMonitorErrorDiag("failed to retrieve composite monitor", err)
 	}
-	return compositeMonitorToResourceData(result, data)
+	return compositeMonitorSetResourceData(result, data, afterApply)
 }
 
 func resourceCompositeMonitorUpdate(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
@@ -158,7 +177,7 @@ func resourceCompositeMonitorUpdate(ctx context.Context, data *schema.ResourceDa
 		return compositeMonitorErrorDiag("failed to update composite monitor", err)
 	}
 	diags = append(diags, compositeMonitorWarningDiags(result.Warnings)...)
-	return append(diags, resourceCompositeMonitorRead(ctx, data, meta)...)
+	return append(diags, compositeMonitorReadState(ctx, data, meta, true)...)
 }
 
 func resourceCompositeMonitorDelete(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
@@ -422,7 +441,11 @@ func compositeMonitorComparisonFromGQL(in gql.MonitorV2ComparisonInput) rest.Mon
 	return out
 }
 
-func compositeMonitorToResourceData(m *rest.CompositeMonitorResource, data *schema.ResourceData) (diags diag.Diagnostics) {
+func compositeMonitorToResourceData(m *rest.CompositeMonitorResource, data *schema.ResourceData) diag.Diagnostics {
+	return compositeMonitorSetResourceData(m, data, false)
+}
+
+func compositeMonitorSetResourceData(m *rest.CompositeMonitorResource, data *schema.ResourceData, afterApply bool) (diags diag.Diagnostics) {
 	setResourceData := func(key string, value interface{}) {
 		if err := data.Set(key, value); err != nil {
 			diags = append(diags, diag.FromErr(err)...)
@@ -451,7 +474,7 @@ func compositeMonitorToResourceData(m *rest.CompositeMonitorResource, data *sche
 	setResourceData("constituents", constituents)
 
 	priorActions, _ := data.Get("actions").([]interface{})
-	priorWebhooks := compositePairPriorWebhooks(m.Actions, priorActions)
+	priorWebhooks := compositePairPriorWebhooks(m.Actions, priorActions, afterApply)
 	actions := make([]interface{}, 0, len(m.Actions))
 	for i, a := range m.Actions {
 		rule, err := compositeMonitorFlattenActionRule(a, priorWebhooks[i])
@@ -549,6 +572,7 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule, priorWebhook ma
 			act["webhook"] = []interface{}{webhook}
 		}
 		rule["action"] = []interface{}{act}
+		rule["inline_action_id"] = a.Action.Id
 	} else {
 		rule["oid"] = oid.MonitorV2ActionOid(a.Action.Id).String()
 	}
@@ -573,35 +597,90 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule, priorWebhook ma
 }
 
 // compositePairPriorWebhooks pairs each inline webhook action read from the
-// API with the webhook block of a prior action, by index of the API actions.
-// The API does not return an identity that survives a save, so a pair is made
-// only when the two agree on everything that is not secret (see
-// compositeRuleMatches and compositeWebhookMatches), the prior action is the only one that agrees, and
-// no other API action agrees with it. Anything else gets no prior values: a
-// secret is never restored into a different action, and the plan shows a diff.
-func compositePairPriorWebhooks(actions []rest.MonitorActionRule, prior []interface{}) map[int]map[string]interface{} {
+// API with the webhook block of a prior action. The returned map is keyed by
+// the index of the API action. A pair is only made when the two agree on
+// everything that is not secret (see compositeRuleMatches and
+// compositeWebhookMatches), and then in this order:
+//
+//   - right after an apply, by position: the actions were just sent in the
+//     order of prior, and the API returns them in that order. The ids in prior
+//     are not used, they belong to the actions that were replaced.
+//   - on a refresh, by the id of the inline action stored in state.
+//   - otherwise, when the prior action is the only one that agrees and no other
+//     API action agrees with it.
+//
+// Anything else gets no prior values: a secret is never restored into a
+// different action, and the plan shows a diff.
+func compositePairPriorWebhooks(actions []rest.MonitorActionRule, prior []interface{}, afterApply bool) map[int]map[string]interface{} {
+	agrees := func(i, j int) map[string]interface{} {
+		record := actions[i].Action.Record
+		if record == nil || !record.Inline || record.Webhook == nil {
+			return nil
+		}
+		rule, _ := prior[j].(map[string]interface{})
+		if !compositeRuleMatches(rule, actions[i]) {
+			return nil
+		}
+		return compositeWebhookMatches(rule, record.Type, record.Webhook)
+	}
+	paired := map[int]map[string]interface{}{}
+	claimed := map[int]bool{}
+	claim := func(i, j int) bool {
+		if claimed[j] {
+			return false
+		}
+		webhook := agrees(i, j)
+		if webhook == nil {
+			return false
+		}
+		paired[i] = webhook
+		claimed[j] = true
+		return true
+	}
+
+	if afterApply && len(actions) == len(prior) {
+		for i := range actions {
+			claim(i, i)
+		}
+	}
+	if !afterApply {
+		idCount := map[string]int{}
+		for _, p := range prior {
+			rule, _ := p.(map[string]interface{})
+			if id, _ := rule["inline_action_id"].(string); id != "" {
+				idCount[id]++
+			}
+		}
+		for i, a := range actions {
+			if idCount[a.Action.Id] != 1 {
+				continue
+			}
+			for j, p := range prior {
+				rule, _ := p.(map[string]interface{})
+				if id, _ := rule["inline_action_id"].(string); id == a.Action.Id {
+					claim(i, j)
+				}
+			}
+		}
+	}
+
 	candidates := map[int][]int{}
 	claims := map[int]int{}
-	for i, a := range actions {
-		record := a.Action.Record
-		if record == nil || !record.Inline || record.Webhook == nil {
+	for i := range actions {
+		if paired[i] != nil {
 			continue
 		}
-		for j, p := range prior {
-			rule, _ := p.(map[string]interface{})
-			if compositeRuleMatches(rule, a) && compositeWebhookMatches(rule, record.Type, record.Webhook) != nil {
+		for j := range prior {
+			if !claimed[j] && agrees(i, j) != nil {
 				candidates[i] = append(candidates[i], j)
 				claims[j]++
 			}
 		}
 	}
-	paired := map[int]map[string]interface{}{}
 	for i, js := range candidates {
-		if len(js) != 1 || claims[js[0]] != 1 {
-			continue
+		if len(js) == 1 && claims[js[0]] == 1 {
+			claim(i, js[0])
 		}
-		rule, _ := prior[js[0]].(map[string]interface{})
-		paired[i] = compositeWebhookMatches(rule, actions[i].Action.Record.Type, actions[i].Action.Record.Webhook)
 	}
 	return paired
 }
