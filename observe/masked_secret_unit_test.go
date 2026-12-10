@@ -538,3 +538,62 @@ func TestMonitorV2InlineWebhookKeepsMaskedHeader(t *testing.T) {
 		t.Errorf("without prior: header = %q, want empty", got)
 	}
 }
+
+// After an apply a webhook is paired by position only when its non-secret
+// fields agree with the one at that position. When the response order differs
+// from the request, secrets follow the non-secret fields or are not restored.
+func TestCompositeMonitorApplyPairingChecksNonSecretFields(t *testing.T) {
+	a := webhookActions("https://hooks.example.com/a", "key-a", "{}", "")
+	b := webhookActions("https://hooks.example.com/b", "key-b", "{}", "")
+	b[0].(map[string]interface{})["action"].([]interface{})[0].(map[string]interface{})["webhook"].([]interface{})[0].(map[string]interface{})["method"] = "put"
+	prior := append(a, b...)
+
+	read := func(prior []interface{}, methods ...string) *schema.ResourceData {
+		var actions []string
+		for i, method := range methods {
+			actions = append(actions, `{"action":{"id":"`+strconv.Itoa(i+1)+`","record":{"type":"Webhook","inline":true,"webhook":{"url":"`+maskedSecretPlaceholder+`","method":"`+method+
+				`","headers":[{"header":"X-Key","value":"`+maskedSecretPlaceholder+`"},{"header":"X-Plain","value":"plain"}],"body":"{}"}}},"levels":[]}`)
+		}
+		var m rest.CompositeMonitorResource
+		if err := json.Unmarshal([]byte(`{"id":"1","label":"m","condition":"A","constituents":[],"actions":[`+strings.Join(actions, ",")+`]}`), &m); err != nil {
+			t.Fatal(err)
+		}
+		data := schema.TestResourceDataRaw(t, resourceCompositeMonitor().Schema, map[string]interface{}{"actions": prior})
+		if diags := compositeMonitorSetResourceData(&m, data, true); diags.HasError() {
+			t.Fatal(diags)
+		}
+		return data
+	}
+
+	// Response in the order sent.
+	data := read(prior, "Post", "Put")
+	for key, want := range map[string]string{
+		"actions.0.action.0.webhook.0.url": "https://hooks.example.com/a",
+		"actions.1.action.0.webhook.0.url": "https://hooks.example.com/b",
+	} {
+		if got := data.Get(key); got != want {
+			t.Errorf("in order: %s = %#v, want %#v", key, got, want)
+		}
+	}
+
+	// Response in another order: the methods tell the webhooks apart.
+	data = read(prior, "Put", "Post")
+	for key, want := range map[string]string{
+		"actions.0.action.0.webhook.0.url":             "https://hooks.example.com/b",
+		"actions.0.action.0.webhook.0.headers.0.value": "key-b",
+		"actions.1.action.0.webhook.0.url":             "https://hooks.example.com/a",
+		"actions.1.action.0.webhook.0.headers.0.value": "key-a",
+	} {
+		if got := data.Get(key); got != want {
+			t.Errorf("reordered: %s = %#v, want %#v", key, got, want)
+		}
+	}
+
+	// A response that agrees with nothing sent restores nothing.
+	data = read(prior, "Delete", "Patch")
+	for i := 0; i < 2; i++ {
+		if got := data.Get("actions." + strconv.Itoa(i) + ".action.0.webhook.0.url"); got != "" {
+			t.Errorf("mismatch: actions.%d url = %#v, want empty", i, got)
+		}
+	}
+}
