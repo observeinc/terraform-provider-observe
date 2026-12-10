@@ -167,18 +167,42 @@ func TestCompositeMonitorToResourceData(t *testing.T) {
 				"email": {"users": [{"id": "7"}], "addresses": ["a@example.com"], "subject": "s", "body": null, "fragments": {"k": "v"}}}},
 			 "levels": ["NoData"], "conditions": {"operator": "Or", "subExpressions": [], "compareTerms": [
 				{"column": "svc", "path": "a.b", "link": null, "tag": null, "comparison": {"compareFn": "IsNull", "compareValue": null, "valueType": null}}]},
-			 "sendEndNotifications": true, "sendRemindersIntervalSeconds": 600}
+			 "sendEndNotifications": true, "sendRemindersIntervalSeconds": 600},
+			{"action": {"id": "41000201", "record": {"label": null, "type": "Webhook", "inline": true,
+				"webhook": {"url": "***REDACTED***", "method": "Post", "body": "{\"routing_key\": \"***REDACTED***\", \"a\": 1}",
+					"headers": [{"header": "X-Key", "value": "***REDACTED***"}, {"header": "X-Plain", "value": "plain"}]}}},
+			 "levels": [], "sendEndNotifications": false}
 		],
 		"customVariables": {"title": "down"}
 	}`), &m); err != nil {
 		t.Fatal(err)
 	}
 
-	data := schema.TestResourceDataRaw(t, resourceCompositeMonitor().Schema, map[string]interface{}{})
+	prior := []interface{}{
+		map[string]interface{}{"oid": "o:::monitorv2action:41000300"},
+		map[string]interface{}{},
+		map[string]interface{}{"action": []interface{}{map[string]interface{}{
+			"type": "webhook",
+			"webhook": []interface{}{map[string]interface{}{
+				"url":    "https://hooks.example.com/secret",
+				"method": "post",
+				"body":   `{"routing_key":"pd-key","a":1}`,
+				"headers": []interface{}{
+					map[string]interface{}{"header": "X-Key", "value": "key-123"},
+					map[string]interface{}{"header": "X-Plain", "value": "plain"},
+				},
+			}},
+		}}},
+	}
+	data := schema.TestResourceDataRaw(t, resourceCompositeMonitor().Schema, map[string]interface{}{"actions": prior})
 	if diags := compositeMonitorToResourceData(&m, data); diags.HasError() {
 		t.Fatalf("unexpected diagnostics: %v", diags)
 	}
 	for key, want := range map[string]interface{}{
+		"actions.2.action.0.webhook.0.url":             "https://hooks.example.com/secret",
+		"actions.2.action.0.webhook.0.body":            `{"routing_key":"pd-key","a":1}`,
+		"actions.2.action.0.webhook.0.headers.0.value": "key-123",
+		"actions.2.action.0.webhook.0.headers.1.value": "plain",
 		"oid":                                  "o:::monitorv2:41000100",
 		"name":                                 "both down",
 		"description":                          "desc",
@@ -361,7 +385,20 @@ func TestAccObserveCompositeMonitor(t *testing.T) {
 				ResourceName:      "observe_composite_monitor.both",
 				ImportState:       true,
 				ImportStateVerify: true,
+				// the API masks webhook secrets, so an import has no value to read back
+				ImportStateVerifyIgnore: compositeWebhookImportIgnores(),
 			},
 		},
 	})
+}
+
+// compositeWebhookImportIgnores covers the webhook fields the API masks, for
+// every action index.
+func compositeWebhookImportIgnores() []string {
+	var out []string
+	for i := 0; i < 5; i++ {
+		prefix := fmt.Sprintf("actions.%d.action.0.webhook.0.", i)
+		out = append(out, prefix+"url", prefix+"body", prefix+"fragments", prefix+"headers.0.value", prefix+"headers.1.value")
+	}
+	return out
 }

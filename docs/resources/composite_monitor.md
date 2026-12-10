@@ -16,6 +16,19 @@ description: |-
   ~> NOTE: The groupings shared by the constituents cannot change after the composite
   is created, and a monitor cannot be deleted while a composite uses it, so reference
   constituents by observe_monitor_v2.<name>.oid to let Terraform order changes.
+  ~> NOTE: The Observe API does not return webhook secrets: the url and header value
+  of an inline webhook action, and for PagerDuty the routing key in the body and fragments,
+  read back as a placeholder. The provider keeps the values from your configuration and state
+  instead, so changes made to these values outside Terraform are not detected. After
+  terraform import there are no prior values, so terraform plan shows them changing from
+  empty to the configured values; set them in your configuration and apply once. State
+  written by an earlier provider version may hold the placeholder; it is treated the same way,
+  and the next apply replaces it with the configured value. Inline webhooks are matched to
+  their stored values by the id the API gives each inline action, which the provider keeps in
+  state. If that id is lost or changes outside Terraform, a webhook is matched only when no
+  other webhook has the same levels, method, header names and body: webhooks that differ
+  only in their secrets are then left empty, and the plan shows them changing until they are
+  applied again.
 ---
 # observe_composite_monitor
 
@@ -34,6 +47,20 @@ to have composite monitors enabled.
 ~> **NOTE:** The groupings shared by the constituents cannot change after the composite
 is created, and a monitor cannot be deleted while a composite uses it, so reference
 constituents by `observe_monitor_v2.<name>.oid` to let Terraform order changes.
+
+~> **NOTE:** The Observe API does not return webhook secrets: the `url` and header `value`
+of an inline webhook action, and for PagerDuty the routing key in the `body` and `fragments`,
+read back as a placeholder. The provider keeps the values from your configuration and state
+instead, so changes made to these values outside Terraform are not detected. After
+`terraform import` there are no prior values, so `terraform plan` shows them changing from
+empty to the configured values; set them in your configuration and apply once. State
+written by an earlier provider version may hold the placeholder; it is treated the same way,
+and the next apply replaces it with the configured value. Inline webhooks are matched to
+their stored values by the id the API gives each inline action, which the provider keeps in
+state. If that id is lost or changes outside Terraform, a webhook is matched only when no
+other webhook has the same levels, method, header names and body: webhooks that differ
+only in their secrets are then left empty, and the plan shows them changing until they are
+applied again.
 ## Example Usage
 ```terraform
 resource "observe_composite_monitor" "example" {
@@ -139,6 +166,10 @@ Optional:
 - `send_end_notifications` (Boolean) If true, notifications will be sent if the monitor stops triggering.
 - `send_reminders_interval` (String) Determines how frequently you will be reminded of an ongoing alert.
 
+Read-Only:
+
+- `inline_action_id` (String) The API id of an inline action. It changes whenever the inline actions are recreated.
+
 <a id="nestedblock--actions--action"></a>
 ### Nested Schema for `actions.action`
 
@@ -172,13 +203,13 @@ Optional:
 
 Required:
 
-- `body` (String)
+- `body` (String, Sensitive)
 - `method` (String)
-- `url` (String)
+- `url` (String, Sensitive)
 
 Optional:
 
-- `fragments` (String)
+- `fragments` (String, Sensitive)
 - `headers` (Block List) (see [below for nested schema](#nestedblock--actions--action--webhook--headers))
 
 <a id="nestedblock--actions--action--webhook--headers"></a>
@@ -187,7 +218,7 @@ Optional:
 Required:
 
 - `header` (String)
-- `value` (String)
+- `value` (String, Sensitive)
 
 
 

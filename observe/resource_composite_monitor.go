@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
@@ -85,7 +88,7 @@ func resourceCompositeMonitor() *schema.Resource {
 			"actions": {
 				Type:        schema.TypeList,
 				Optional:    true,
-				Elem:        monitorV2ActionRuleResource(),
+				Elem:        compositeMonitorActionRuleResource(),
 				Description: descriptions.Get("composite_monitor", "schema", "actions", "description"),
 			},
 			"custom_variables": {
@@ -114,6 +117,19 @@ func resourceCompositeMonitor() *schema.Resource {
 	}
 }
 
+// compositeMonitorActionRuleResource is the shared action rule schema plus the
+// API id of an inline action, which is how a webhook is found again after a
+// refresh.
+func compositeMonitorActionRuleResource() *schema.Resource {
+	r := monitorV2ActionRuleResource()
+	r.Schema["inline_action_id"] = &schema.Schema{
+		Type:        schema.TypeString,
+		Computed:    true,
+		Description: descriptions.Get("composite_monitor", "schema", "actions", "inline_action_id"),
+	}
+	return r
+}
+
 func resourceCompositeMonitorCreate(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
 	client := meta.(*observe.Client)
 	req, diags := newCompositeMonitorCreateRequest(data)
@@ -127,10 +143,16 @@ func resourceCompositeMonitorCreate(ctx context.Context, data *schema.ResourceDa
 	}
 	data.SetId(result.Id)
 	diags = append(diags, compositeMonitorWarningDiags(result.Warnings)...)
-	return append(diags, resourceCompositeMonitorRead(ctx, data, meta)...)
+	return append(diags, compositeMonitorReadState(ctx, data, meta, true)...)
 }
 
 func resourceCompositeMonitorRead(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
+	return compositeMonitorReadState(ctx, data, meta, false)
+}
+
+// compositeMonitorReadState reads the monitor into data. afterApply says that
+// the actions in data are the ones just sent rather than the ones in state.
+func compositeMonitorReadState(ctx context.Context, data *schema.ResourceData, meta interface{}, afterApply bool) (diags diag.Diagnostics) {
 	client := meta.(*observe.Client)
 	result, err := client.GetCompositeMonitor(ctx, data.Id())
 	if err != nil {
@@ -140,7 +162,7 @@ func resourceCompositeMonitorRead(ctx context.Context, data *schema.ResourceData
 		}
 		return compositeMonitorErrorDiag("failed to retrieve composite monitor", err)
 	}
-	return compositeMonitorToResourceData(result, data)
+	return compositeMonitorSetResourceData(result, data, afterApply)
 }
 
 func resourceCompositeMonitorUpdate(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
@@ -155,7 +177,7 @@ func resourceCompositeMonitorUpdate(ctx context.Context, data *schema.ResourceDa
 		return compositeMonitorErrorDiag("failed to update composite monitor", err)
 	}
 	diags = append(diags, compositeMonitorWarningDiags(result.Warnings)...)
-	return append(diags, resourceCompositeMonitorRead(ctx, data, meta)...)
+	return append(diags, compositeMonitorReadState(ctx, data, meta, true)...)
 }
 
 func resourceCompositeMonitorDelete(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
@@ -419,7 +441,11 @@ func compositeMonitorComparisonFromGQL(in gql.MonitorV2ComparisonInput) rest.Mon
 	return out
 }
 
-func compositeMonitorToResourceData(m *rest.CompositeMonitorResource, data *schema.ResourceData) (diags diag.Diagnostics) {
+func compositeMonitorToResourceData(m *rest.CompositeMonitorResource, data *schema.ResourceData) diag.Diagnostics {
+	return compositeMonitorSetResourceData(m, data, false)
+}
+
+func compositeMonitorSetResourceData(m *rest.CompositeMonitorResource, data *schema.ResourceData, afterApply bool) (diags diag.Diagnostics) {
 	setResourceData := func(key string, value interface{}) {
 		if err := data.Set(key, value); err != nil {
 			diags = append(diags, diag.FromErr(err)...)
@@ -447,9 +473,11 @@ func compositeMonitorToResourceData(m *rest.CompositeMonitorResource, data *sche
 	}
 	setResourceData("constituents", constituents)
 
+	priorActions, _ := data.Get("actions").([]interface{})
+	priorWebhooks := compositePairPriorWebhooks(m.Actions, priorActions, afterApply)
 	actions := make([]interface{}, 0, len(m.Actions))
-	for _, a := range m.Actions {
-		rule, err := compositeMonitorFlattenActionRule(a)
+	for i, a := range m.Actions {
+		rule, err := compositeMonitorFlattenActionRule(a, priorWebhooks[i])
 		if err != nil {
 			diags = append(diags, diag.FromErr(err)...)
 			continue
@@ -490,8 +518,11 @@ func compositeMonitorFlattenAlertColumn(c rest.AlertColumn) []interface{} {
 }
 
 // compositeMonitorFlattenActionRule mirrors monitorV2FlattenActionRule for the
-// REST shape. Inline actions are read from the expanded action record.
-func compositeMonitorFlattenActionRule(a rest.MonitorActionRule) (map[string]interface{}, error) {
+// REST shape. Inline actions are read from the expanded action record. The API
+// masks webhook secrets, so priorWebhook (the webhook block from state or
+// config that was matched to this action, or nil) supplies the values to keep
+// wherever the API returns the placeholder.
+func compositeMonitorFlattenActionRule(a rest.MonitorActionRule, priorWebhook map[string]interface{}) (map[string]interface{}, error) {
 	rule := map[string]interface{}{}
 
 	if record := a.Action.Record; record != nil && record.Inline {
@@ -513,22 +544,35 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule) (map[string]int
 			act["email"] = []interface{}{email}
 		}
 		if w := record.Webhook; w != nil {
-			headers := make([]interface{}, 0, len(w.Headers))
+			priorHeaders, _ := priorWebhook["headers"].([]interface{})
+			names := make([]string, 0, len(w.Headers))
 			for _, h := range w.Headers {
-				headers = append(headers, map[string]interface{}{"header": h.Header, "value": h.Value})
+				names = append(names, h.Header)
+			}
+			headers := make([]interface{}, 0, len(w.Headers))
+			for i, h := range w.Headers {
+				headers = append(headers, map[string]interface{}{
+					"header": h.Header,
+					"value":  keepIfMasked(h.Value, compositePriorHeaderValue(priorHeaders, names, i, h.Header)),
+				})
+			}
+			priorString := func(key string) string {
+				s, _ := priorWebhook[key].(string)
+				return s
 			}
 			webhook := map[string]interface{}{
-				"url":     derefString(w.Url),
+				"url":     keepIfMasked(derefString(w.Url), priorString("url")),
 				"method":  toSnake(derefString(w.Method)),
-				"body":    derefString(w.Body),
+				"body":    keepMaskedBody(derefString(w.Body), priorString("body")),
 				"headers": headers,
 			}
-			if f := compositeMonitorFlattenFragments(w.Fragments); f != "" {
+			if f := keepMaskedFragments(compositeMonitorFlattenFragments(w.Fragments), priorString("fragments")); f != "" {
 				webhook["fragments"] = f
 			}
 			act["webhook"] = []interface{}{webhook}
 		}
 		rule["action"] = []interface{}{act}
+		rule["inline_action_id"] = a.Action.Id
 	} else {
 		rule["oid"] = oid.MonitorV2ActionOid(a.Action.Id).String()
 	}
@@ -550,6 +594,258 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule) (map[string]int
 		rule["conditions"] = []interface{}{conditions}
 	}
 	return rule, nil
+}
+
+// compositePairPriorWebhooks pairs each inline webhook action read from the
+// API with the webhook block of a prior action. The returned map is keyed by
+// the index of the API action. A pair is only made when the two agree on
+// everything that is not secret (see compositeRuleMatches and
+// compositeWebhookMatches), and then in this order:
+//
+//   - right after an apply, by position: the actions were just sent in the
+//     order of prior, and the API returns them in that order. The ids in prior
+//     are not used, they belong to the actions that were replaced.
+//   - on a refresh, by the id of the inline action stored in state.
+//   - otherwise, when the prior action is the only one that agrees and no other
+//     API action agrees with it.
+//
+// Anything else gets no prior values: a secret is never restored into a
+// different action, and the plan shows a diff.
+func compositePairPriorWebhooks(actions []rest.MonitorActionRule, prior []interface{}, afterApply bool) map[int]map[string]interface{} {
+	agrees := func(i, j int) map[string]interface{} {
+		record := actions[i].Action.Record
+		if record == nil || !record.Inline || record.Webhook == nil {
+			return nil
+		}
+		rule, _ := prior[j].(map[string]interface{})
+		if !compositeRuleMatches(rule, actions[i]) {
+			return nil
+		}
+		return compositeWebhookMatches(rule, record.Type, record.Webhook)
+	}
+	paired := map[int]map[string]interface{}{}
+	claimed := map[int]bool{}
+	claim := func(i, j int) bool {
+		if claimed[j] {
+			return false
+		}
+		webhook := agrees(i, j)
+		if webhook == nil {
+			return false
+		}
+		paired[i] = webhook
+		claimed[j] = true
+		return true
+	}
+
+	if afterApply && len(actions) == len(prior) {
+		for i := range actions {
+			claim(i, i)
+		}
+	}
+	if !afterApply {
+		idCount := map[string]int{}
+		for _, p := range prior {
+			rule, _ := p.(map[string]interface{})
+			if id, _ := rule["inline_action_id"].(string); id != "" {
+				idCount[id]++
+			}
+		}
+		for i, a := range actions {
+			if idCount[a.Action.Id] != 1 {
+				continue
+			}
+			for j, p := range prior {
+				rule, _ := p.(map[string]interface{})
+				if id, _ := rule["inline_action_id"].(string); id == a.Action.Id {
+					claim(i, j)
+				}
+			}
+		}
+	}
+
+	candidates := map[int][]int{}
+	claims := map[int]int{}
+	for i := range actions {
+		if paired[i] != nil {
+			continue
+		}
+		for j := range prior {
+			if !claimed[j] && agrees(i, j) != nil {
+				candidates[i] = append(candidates[i], j)
+				claims[j]++
+			}
+		}
+	}
+	for i, js := range candidates {
+		if len(js) == 1 && claims[js[0]] == 1 {
+			claim(i, js[0])
+		}
+	}
+	return paired
+}
+
+// compositeRuleMatches reports whether a prior rule agrees with the rule read
+// from the API on its levels, end notifications and reminder interval.
+func compositeRuleMatches(rule map[string]interface{}, a rest.MonitorActionRule) bool {
+	sorted := func(levels []string) []string {
+		out := make([]string, 0, len(levels))
+		for _, l := range levels {
+			out = append(out, strings.ToLower(toSnake(l)))
+		}
+		sort.Strings(out)
+		return out
+	}
+	var priorLevels []string
+	priorList, _ := rule["levels"].([]interface{})
+	for _, l := range priorList {
+		s, _ := l.(string)
+		priorLevels = append(priorLevels, s)
+	}
+	if !reflect.DeepEqual(sorted(priorLevels), sorted(a.Levels)) {
+		return false
+	}
+	if priorEnd, _ := rule["send_end_notifications"].(bool); priorEnd != a.SendEndNotifications {
+		return false
+	}
+	var priorInterval, interval time.Duration
+	if s, _ := rule["send_reminders_interval"].(string); s != "" {
+		priorInterval, _ = time.ParseDuration(s)
+	}
+	if a.SendRemindersIntervalSeconds != nil {
+		interval = time.Duration(*a.SendRemindersIntervalSeconds * float64(time.Second))
+	}
+	return priorInterval == interval
+}
+
+// compositeWebhookMatches returns the webhook block of the inline action of a
+// prior rule when it agrees with the webhook read from the API on everything
+// that is not secret: the action type, the method, the header names and
+// unmasked header values, the body apart from masked values, and the fragment
+// keys and unmasked fragment values. Otherwise it returns nil.
+func compositeWebhookMatches(rule map[string]interface{}, recordType string, current *rest.MonitorActionWebhook) map[string]interface{} {
+	actions, _ := rule["action"].([]interface{})
+	if len(actions) == 0 {
+		return nil
+	}
+	action, _ := actions[0].(map[string]interface{})
+	if priorType, _ := action["type"].(string); !strings.EqualFold(priorType, toSnake(recordType)) {
+		return nil
+	}
+	webhooks, _ := action["webhook"].([]interface{})
+	if len(webhooks) == 0 {
+		return nil
+	}
+	webhook, _ := webhooks[0].(map[string]interface{})
+	if webhook == nil {
+		return nil
+	}
+	if priorMethod, _ := webhook["method"].(string); !strings.EqualFold(priorMethod, toSnake(derefString(current.Method))) {
+		return nil
+	}
+
+	var priorNames, names []string
+	priorHeaders, _ := webhook["headers"].([]interface{})
+	for _, h := range priorHeaders {
+		m, _ := h.(map[string]interface{})
+		name, _ := m["header"].(string)
+		priorNames = append(priorNames, strings.ToLower(name))
+	}
+	for _, h := range current.Headers {
+		names = append(names, strings.ToLower(h.Header))
+	}
+	sort.Strings(priorNames)
+	sort.Strings(names)
+	if !reflect.DeepEqual(priorNames, names) {
+		return nil
+	}
+	for _, h := range current.Headers {
+		if h.Value != maskedSecretPlaceholder && !compositePriorHasHeader(priorHeaders, h) {
+			return nil
+		}
+	}
+
+	priorBody, _ := webhook["body"].(string)
+	if body := derefString(current.Body); body != maskedSecretPlaceholder {
+		api, old := decodeJSON(body), decodeJSON(priorBody)
+		switch {
+		case api == nil || old == nil:
+			if body != priorBody {
+				return nil
+			}
+		case !matchesMaskedJSON(api, old):
+			return nil
+		}
+	}
+
+	var api, old map[string]interface{}
+	_ = json.Unmarshal([]byte(compositeMonitorFlattenFragments(current.Fragments)), &api)
+	priorFragments, _ := webhook["fragments"].(string)
+	_ = json.Unmarshal([]byte(priorFragments), &old)
+	if len(api) != len(old) {
+		return nil
+	}
+	for k, v := range api {
+		pv, ok := old[k]
+		if !ok || (v != maskedSecretPlaceholder && !reflect.DeepEqual(v, pv)) {
+			return nil
+		}
+	}
+	return webhook
+}
+
+// compositePriorHasHeader reports whether prior has a header with the name and
+// value of h.
+func compositePriorHasHeader(prior []interface{}, h rest.MonitorActionWebhookHeader) bool {
+	for _, p := range prior {
+		m, _ := p.(map[string]interface{})
+		name, _ := m["header"].(string)
+		value, _ := m["value"].(string)
+		if strings.EqualFold(name, h.Header) && value == h.Value {
+			return true
+		}
+	}
+	return false
+}
+
+// compositePriorHeaderValue finds the prior value of a header, preferring the
+// header at the same position and falling back to one with the same name only
+// when that name is unique among both the prior and the current headers.
+func compositePriorHeaderValue(prior []interface{}, current []string, i int, name string) string {
+	value := func(h interface{}) (string, bool) {
+		m, _ := h.(map[string]interface{})
+		if m == nil {
+			return "", false
+		}
+		if header, _ := m["header"].(string); !strings.EqualFold(header, name) {
+			return "", false
+		}
+		v, _ := m["value"].(string)
+		return v, true
+	}
+	if i < len(prior) {
+		if v, ok := value(prior[i]); ok {
+			return v
+		}
+	}
+	currentCount := 0
+	for _, header := range current {
+		if strings.EqualFold(header, name) {
+			currentCount++
+		}
+	}
+	priorCount := 0
+	var found string
+	for _, h := range prior {
+		if v, ok := value(h); ok {
+			priorCount++
+			found = v
+		}
+	}
+	if currentCount != 1 || priorCount != 1 {
+		return ""
+	}
+	return found
 }
 
 func compositeMonitorFlattenFragments(raw json.RawMessage) string {
