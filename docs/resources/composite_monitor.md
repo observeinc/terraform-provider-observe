@@ -55,7 +55,12 @@ instead, so changes made to these values outside Terraform are not detected. Aft
 `terraform import` there are no prior values, so `terraform plan` shows them changing from
 empty to the configured values; set them in your configuration and apply once. State
 written by an earlier provider version may hold the placeholder; it is treated the same way,
-and the next apply replaces it with the configured value.
+and the next apply replaces it with the configured value. Inline webhooks are matched to
+their stored values by the id the API gives each inline action, which the provider keeps in
+state. If that id is lost or changes outside Terraform, a webhook is matched only when no
+other webhook has the same levels, method, header names and body: webhooks that differ
+only in their secrets are then left empty, and the plan shows them changing until they are
+applied again.
 ## Example Usage
 ```terraform
 resource "observe_composite_monitor" "example" {
