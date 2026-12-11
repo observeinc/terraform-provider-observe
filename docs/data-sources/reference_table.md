@@ -28,6 +28,7 @@ One of `label` or `id` must be set.
 - `dataset` (String) The Observe ID for the dataset managed by the reference table.
 - `description` (String) Description for the reference table.
 - `label_field` (String) The field that should be used for the OPAL label.
+- `object_tags` (Map of String) Object tags for organizing and categorizing workspace objects. Map keys are tag names, values are comma-separated lists. Values are parsed as CSV format for proper escaping. Leading/trailing spaces are automatically trimmed, internal spaces are preserved. Values containing commas must be quoted using CSV escaping.
 - `oid` (String) OID (Observe ID) for this object. This is the canonical identifier that
 should be used when referring to this object in terraform manifests.
 - `primary_key` (List of String) The primary key of the reference table.

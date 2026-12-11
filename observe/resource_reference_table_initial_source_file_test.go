@@ -31,13 +31,18 @@ const fakeReferenceTableID = "41000001"
 // MD5 of each uploaded file as the checksum and clears it when rows are edited,
 // and its PATCH updates label, description and primaryKey but not labelField.
 type fakeReferenceTableAPI struct {
-	mu               sync.Mutex
-	table            rest.ReferenceTable
-	schema           []rest.ReferenceTableSchemaInput
-	uploads          int
-	metadataPatches  int
-	deletes          int
-	unexpectedRoutes []string
+	mu                   sync.Mutex
+	table                rest.ReferenceTable
+	schema               []rest.ReferenceTableSchemaInput
+	uploads              int
+	metadataPatches      int
+	deletes              int
+	unexpectedRoutes     []string
+	createMetadataBodies []string
+	patchBodies          []string
+	// objectTags are the backing dataset's tags. Like Observe, the reference
+	// table response does not carry them: they are read from the dataset.
+	objectTags map[string][]string
 }
 
 func (f *fakeReferenceTableAPI) editRows() {
@@ -75,10 +80,15 @@ func (f *fakeReferenceTableAPI) datasetResponse() ([]byte, error) {
 			fields = append(fields, field{column.Name, fieldType{column.Type}})
 		}
 	}
+	objectTags := []map[string]interface{}{}
+	for key, values := range f.objectTags {
+		objectTags = append(objectTags, map[string]interface{}{"key": key, "values": values})
+	}
 	response := map[string]interface{}{"data": map[string]interface{}{"dataset": map[string]interface{}{
-		"id":      "41000002",
-		"name":    "Reference Tables/hosts",
-		"typedef": map[string]interface{}{"def": map[string]interface{}{"fields": fields}},
+		"id":         "41000002",
+		"name":       "Reference Tables/hosts",
+		"typedef":    map[string]interface{}{"def": map[string]interface{}{"fields": fields}},
+		"objectTags": objectTags,
 	}}}
 	return json.Marshal(response)
 }
@@ -95,8 +105,16 @@ func (f *fakeReferenceTableAPI) replaceTable(r *http.Request) error {
 		return err
 	}
 	var metadata rest.ReferenceTableMetadataInput
-	if err := json.Unmarshal([]byte(r.FormValue("metadata")), &metadata); err != nil {
+	rawMetadata := r.FormValue("metadata")
+	if err := json.Unmarshal([]byte(rawMetadata), &metadata); err != nil {
 		return err
+	}
+	// Only the metadata PATCH sets tags: a create or replace that sends them is a client bug.
+	if metadata.ObjectTags != nil {
+		return fmt.Errorf("objectTags are not accepted when uploading a table: %s", rawMetadata)
+	}
+	if r.Method == http.MethodPost {
+		f.createMetadataBodies = append(f.createMetadataBodies, rawMetadata)
 	}
 	schemaFile, _, err := r.FormFile("schema")
 	if err != nil {
@@ -130,9 +148,17 @@ func (f *fakeReferenceTableAPI) replaceTable(r *http.Request) error {
 }
 
 func (f *fakeReferenceTableAPI) patchMetadata(r *http.Request) error {
-	var metadata rest.ReferenceTableMetadataInput
-	if err := json.NewDecoder(r.Body).Decode(&metadata); err != nil {
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
 		return err
+	}
+	f.patchBodies = append(f.patchBodies, string(rawBody))
+	var metadata rest.ReferenceTableMetadataInput
+	if err := json.Unmarshal(rawBody, &metadata); err != nil {
+		return err
+	}
+	if metadata.ObjectTags != nil {
+		f.objectTags = *metadata.ObjectTags
 	}
 	if metadata.Label != nil {
 		f.table.Label = *metadata.Label

@@ -97,6 +97,7 @@ func resourceReferenceTable() *schema.Resource {
 				Optional:    true,
 				Description: descriptions.Get("reference_table", "schema", "label_field"),
 			},
+			"object_tags": objectTagsSchemaFieldOptionalNoConflict(),
 			"dataset": {
 				Type:        schema.TypeString,
 				Computed:    true,
@@ -186,6 +187,12 @@ func newReferenceTableMetadataConfig(data *schema.ResourceData, patch bool) (inp
 	if !patch || data.HasChange("label_field") {
 		input.LabelField = stringPtr(data.Get("label_field").(string))
 	}
+	// A PATCH replaces the whole tag set, so send it only when it changed. Removing
+	// object_tags from the configuration sends an empty map, which clears the tags.
+	if patch && data.HasChange("object_tags") {
+		tags := objectTagsMapFromReader(data)
+		input.ObjectTags = &tags
+	}
 	return input, diags
 }
 
@@ -246,6 +253,11 @@ func referenceTableToResourceData(refTable *rest.ReferenceTable, dataset *gql.Da
 		diags = append(diags, diag.FromErr(err)...)
 	}
 
+	// Tags live on the backing dataset: the reference table response does not carry them.
+	if _, err := setObjectTagsFromAPI(data, dataset.ObjectTags); err != nil {
+		diags = append(diags, diag.FromErr(err)...)
+	}
+
 	if err := data.Set("primary_key", refTable.PrimaryKey); err != nil {
 		diags = append(diags, diag.FromErr(err)...)
 	}
@@ -279,7 +291,27 @@ func resourceReferenceTableCreate(ctx context.Context, data *schema.ResourceData
 	}
 
 	data.SetId(result.Id)
+	if diags = append(diags, updateReferenceTableObjectTags(ctx, client, data)...); diags.HasError() {
+		return diags
+	}
 	return append(diags, resourceReferenceTableRead(ctx, data, meta)...)
+}
+
+// updateReferenceTableObjectTags sets the table's tags when object_tags changed.
+// The upload and replace requests take no tags, so only a metadata PATCH can.
+func updateReferenceTableObjectTags(ctx context.Context, client *observe.Client, data *schema.ResourceData) (diags diag.Diagnostics) {
+	if !data.HasChange("object_tags") {
+		return nil
+	}
+	tags := objectTagsMapFromReader(data)
+	if _, err := client.UpdateReferenceTableMetadata(ctx, data.Id(), &rest.ReferenceTableMetadataInput{ObjectTags: &tags}); err != nil {
+		return diag.Diagnostics{{
+			Severity: diag.Error,
+			Summary:  fmt.Sprintf("failed to update reference table object tags [id=%s]", data.Id()),
+			Detail:   err.Error(),
+		}}
+	}
+	return nil
 }
 
 func resourceReferenceTableRead(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
@@ -329,6 +361,11 @@ func resourceReferenceTableUpdate(ctx context.Context, data *schema.ResourceData
 			return configDiags
 		}
 		_, err = client.UpdateReferenceTable(ctx, data.Id(), config)
+		if err == nil {
+			if tagDiags := updateReferenceTableObjectTags(ctx, client, data); tagDiags.HasError() {
+				return tagDiags
+			}
+		}
 	} else {
 		metadataConfig, metadataDiags := newReferenceTableMetadataConfig(data, true)
 		if metadataDiags.HasError() {

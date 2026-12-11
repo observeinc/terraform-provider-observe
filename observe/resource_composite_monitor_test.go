@@ -204,6 +204,71 @@ func TestCompositeMonitorToResourceData(t *testing.T) {
 	}
 }
 
+func TestCompositeMonitorToResourceDataKeepsRedactedWebhookValues(t *testing.T) {
+	read := []byte(`{
+		"id": "41000100", "label": "both down", "condition": "A && B", "constituents": [],
+		"actions": [
+			{"action": {"id": "41000200", "record": {"label": null, "type": "Webhook", "inline": true, "email": null,
+				"webhook": {"url": "***REDACTED***", "method": "Post", "body": "{}", "fragments": null, "headers": [
+					{"header": "Authorization", "value": "***REDACTED***"},
+					{"header": "X-New", "value": "***REDACTED***"}]}}},
+			 "levels": [], "conditions": null, "sendEndNotifications": false, "sendRemindersIntervalSeconds": null}
+		]
+	}`)
+	configured := func(method string) map[string]interface{} {
+		return map[string]interface{}{
+			"name":      "both down",
+			"condition": "A && B",
+			"actions": []interface{}{map[string]interface{}{
+				"action": []interface{}{map[string]interface{}{
+					"type": "webhook",
+					"webhook": []interface{}{map[string]interface{}{
+						"url":     "https://example.com/hook",
+						"method":  method,
+						"body":    "{}",
+						"headers": []interface{}{map[string]interface{}{"header": "Authorization", "value": "Bearer t"}},
+					}},
+				}},
+			}},
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		state map[string]interface{}
+		want  map[string]string
+	}{
+		"value in state is kept": {state: configured("post"), want: map[string]string{
+			"actions.0.action.0.webhook.0.url":             "https://example.com/hook",
+			"actions.0.action.0.webhook.0.headers.0.value": "Bearer t",
+			"actions.0.action.0.webhook.0.headers.1.value": redactedValue,
+		}},
+		"import keeps the mask": {state: map[string]interface{}{}, want: map[string]string{
+			"actions.0.action.0.webhook.0.url":             redactedValue,
+			"actions.0.action.0.webhook.0.headers.0.value": redactedValue,
+		}},
+		"another webhook in state keeps the mask": {state: configured("put"), want: map[string]string{
+			"actions.0.action.0.webhook.0.url":             redactedValue,
+			"actions.0.action.0.webhook.0.headers.0.value": redactedValue,
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var m rest.CompositeMonitorResource
+			if err := json.Unmarshal(read, &m); err != nil {
+				t.Fatal(err)
+			}
+			data := schema.TestResourceDataRaw(t, resourceCompositeMonitor().Schema, tc.state)
+			if diags := compositeMonitorToResourceData(&m, data); diags.HasError() {
+				t.Fatalf("unexpected diagnostics: %v", diags)
+			}
+			for key, want := range tc.want {
+				if got := data.Get(key); got != want {
+					t.Errorf("%s = %#v, want %#v", key, got, want)
+				}
+			}
+		})
+	}
+}
+
 // The composite monitors API must be enabled (MonitorV2.compositeRestApi) for the
 // customer running acceptance tests.
 func compositeMonitorConstituentsConfig(prefix string) string {
@@ -358,9 +423,10 @@ func TestAccObserveCompositeMonitor(t *testing.T) {
 				),
 			},
 			{
-				ResourceName:      "observe_composite_monitor.both",
-				ImportState:       true,
-				ImportStateVerify: true,
+				ResourceName:            "observe_composite_monitor.both",
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"actions.0.action.0.webhook.0.url"},
 			},
 		},
 	})
