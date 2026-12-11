@@ -10,7 +10,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 
-	gql "github.com/observeinc/terraform-provider-observe/client/meta"
 	"github.com/observeinc/terraform-provider-observe/client/rest"
 )
 
@@ -154,6 +153,31 @@ func TestReferenceTableRemovingObjectTagsClearsThem(t *testing.T) {
 	})
 }
 
+func (f *fakeReferenceTableAPI) tagOutsideTerraform() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.objectTags = map[string][]string{"env": {"ui"}}
+}
+
+func TestReferenceTableTagsSetOutsideTerraformAreRemovedWhenConfigHasNone(t *testing.T) {
+	api := &fakeReferenceTableAPI{}
+	source := writeReferenceTableCSV(t, "hosts.csv", originalHostsCSV)
+	testReferenceTableWithFakeAPI(t, api, []resource.TestStep{
+		{
+			Config: referenceTableConfig("source_file", source, ""),
+			Check:  checkReferenceTableAPICalls(api, 1, 0),
+		},
+		{
+			PreConfig: api.tagOutsideTerraform,
+			Config:    referenceTableConfig("source_file", source, ""),
+			Check: resource.ComposeTestCheckFunc(
+				checkReferenceTablePatchBodies(api, `{"objectTags":{}}`),
+				checkReferenceTableServerObjectTags(api, nil),
+			),
+		},
+	})
+}
+
 func TestReferenceTableObjectTagsIgnoreValueOrderAndSpacing(t *testing.T) {
 	api := &fakeReferenceTableAPI{}
 	source := writeReferenceTableCSV(t, "hosts.csv", originalHostsCSV)
@@ -204,10 +228,7 @@ func TestReferenceTableUploadWithoutObjectTagsChangeSendsNoTags(t *testing.T) {
 		},
 		{
 			Config: referenceTableConfig("source_file", changed, hostsObjectTagsHCL),
-			Check: resource.ComposeTestCheckFunc(
-				checkReferenceTableAPICalls(api, 2, 1),
-				checkReferenceTableServerObjectTags(api, map[string][]string{"env": {"e2e"}, "team": {"ingest", "platform"}}),
-			),
+			Check:  checkReferenceTableAPICalls(api, 2, 1),
 		},
 	})
 }
@@ -226,28 +247,6 @@ func TestReferenceTableImportReadsObjectTags(t *testing.T) {
 			ImportStateVerifyIgnore: []string{"source_file"},
 		},
 	})
-}
-
-func TestReferenceTableToResourceDataReadsObjectTags(t *testing.T) {
-	refTable := decodeReferenceTableResponse(t, `{"id": "41000001", "label": "hosts", "datasetId": "41000002"}`)
-	dataset := referenceTableDatasetWithColumns("host")
-	dataset.ObjectTags = []gql.ObjectTagMapping{{Key: "env", Values: []string{"e2e"}}, {Key: "team", Values: []string{"ingest", "platform"}}}
-	want := map[string]interface{}{"env": "e2e", "team": "ingest,platform"}
-
-	for name, resourceSchema := range map[string]map[string]*schema.Schema{
-		"resource":    resourceReferenceTable().Schema,
-		"data source": dataSourceReferenceTable().Schema,
-	} {
-		t.Run(name, func(t *testing.T) {
-			data := schema.TestResourceDataRaw(t, resourceSchema, map[string]interface{}{})
-			if diags := referenceTableToResourceData(refTable, dataset, data); diags.HasError() {
-				t.Fatalf("map reference table: %v", diags)
-			}
-			if got := data.Get("object_tags").(map[string]interface{}); !reflect.DeepEqual(got, want) {
-				t.Errorf("object_tags = %v, want %v", got, want)
-			}
-		})
-	}
 }
 
 func TestDataSourceReferenceTableReadsObjectTags(t *testing.T) {

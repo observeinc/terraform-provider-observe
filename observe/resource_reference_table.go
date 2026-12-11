@@ -254,7 +254,7 @@ func referenceTableToResourceData(refTable *rest.ReferenceTable, dataset *gql.Da
 	}
 
 	// Tags live on the backing dataset: the reference table response does not carry them.
-	if err := data.Set("object_tags", flattenObjectTagsToMap(dataset.ObjectTags)); err != nil {
+	if _, err := setObjectTagsFromAPI(data, dataset.ObjectTags); err != nil {
 		diags = append(diags, diag.FromErr(err)...)
 	}
 
