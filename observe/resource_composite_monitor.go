@@ -448,7 +448,10 @@ func compositeMonitorToResourceData(m *rest.CompositeMonitorResource, data *sche
 	setResourceData("constituents", constituents)
 
 	actions := make([]interface{}, 0, len(m.Actions))
-	for _, a := range m.Actions {
+	for actionIndex, a := range m.Actions {
+		if record := a.Action.Record; record != nil && record.Inline && record.Webhook != nil {
+			keepRedactedWebhookValues(record.Webhook, data, actionIndex)
+		}
 		rule, err := compositeMonitorFlattenActionRule(a)
 		if err != nil {
 			diags = append(diags, diag.FromErr(err)...)
@@ -550,6 +553,34 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule) (map[string]int
 		rule["conditions"] = []interface{}{conditions}
 	}
 	return rule, nil
+}
+
+// redactedValue is what the REST API reads back for a webhook url and header
+// value.
+const redactedValue = "***REDACTED***"
+
+// keepRedactedWebhookValues restores each redacted url and header value of w
+// from the webhook at actionIndex in state, if that one has the same method and
+// body, and for a header, the same name at the same position.
+func keepRedactedWebhookValues(w *rest.MonitorActionWebhook, data *schema.ResourceData, actionIndex int) {
+	prefix := fmt.Sprintf("actions.%d.action.0.webhook.0.", actionIndex)
+	stateMethod, _ := data.Get(prefix + "method").(string)
+	stateBody, _ := data.Get(prefix + "body").(string)
+	if stateMethod != toSnake(derefString(w.Method)) || stateBody != derefString(w.Body) {
+		return
+	}
+	if stateURL, _ := data.Get(prefix + "url").(string); derefString(w.Url) == redactedValue && stateURL != "" {
+		w.Url = &stateURL
+	}
+	for i := range w.Headers {
+		h := &w.Headers[i]
+		headerPrefix := fmt.Sprintf("%sheaders.%d.", prefix, i)
+		stateName, _ := data.Get(headerPrefix + "header").(string)
+		stateValue, _ := data.Get(headerPrefix + "value").(string)
+		if h.Value == redactedValue && stateName == h.Header && stateValue != "" {
+			h.Value = stateValue
+		}
+	}
 }
 
 func compositeMonitorFlattenFragments(raw json.RawMessage) string {
