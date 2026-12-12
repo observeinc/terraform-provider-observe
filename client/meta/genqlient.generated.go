@@ -6278,6 +6278,9 @@ type MonitorV2Definition struct {
 	// Contact support if you need to increase this maximum and allow more
 	// than one alert per second.
 	MaxAlertsPerHour *types.Int64Scalar `json:"maxAlertsPerHour"`
+	// KeepFiringFor keeps an alarm active after its condition stops matching.
+	// Omit it to use the legacy behavior. The maximum duration is 72 hours.
+	KeepFiringFor *types.DurationScalar `json:"keepFiringFor"`
 	// Groupings describes the groups that logically separate events/rows/etc from each other.
 	// When the input monitor dataset is of type resource and the monitor strategy is of type promote, this field should
 	// either be left empty to be mutated with the primary keys of the resource dataset or it should only contain the
@@ -6337,6 +6340,9 @@ func (v *MonitorV2Definition) GetDataStabilizationDelay() *types.DurationScalar 
 // GetMaxAlertsPerHour returns MonitorV2Definition.MaxAlertsPerHour, and is useful for accessing the field via an interface.
 func (v *MonitorV2Definition) GetMaxAlertsPerHour() *types.Int64Scalar { return v.MaxAlertsPerHour }
 
+// GetKeepFiringFor returns MonitorV2Definition.KeepFiringFor, and is useful for accessing the field via an interface.
+func (v *MonitorV2Definition) GetKeepFiringFor() *types.DurationScalar { return v.KeepFiringFor }
+
 // GetGroupings returns MonitorV2Definition.Groupings, and is useful for accessing the field via an interface.
 func (v *MonitorV2Definition) GetGroupings() []MonitorV2Column { return v.Groupings }
 
@@ -6359,6 +6365,7 @@ type MonitorV2DefinitionInput struct {
 	LookbackTime           *types.DurationScalar          `json:"lookbackTime"`
 	DataStabilizationDelay *types.DurationScalar          `json:"dataStabilizationDelay,omitempty"`
 	MaxAlertsPerHour       *types.Int64Scalar             `json:"maxAlertsPerHour,omitempty"`
+	KeepFiringFor          *types.DurationScalar          `json:"keepFiringFor,omitempty"`
 	Groupings              []MonitorV2ColumnInput         `json:"groupings"`
 	Scheduling             *MonitorV2SchedulingInput      `json:"scheduling"`
 	CustomVariables        *types.JsonObject              `json:"customVariables"`
@@ -6391,6 +6398,9 @@ func (v *MonitorV2DefinitionInput) GetDataStabilizationDelay() *types.DurationSc
 func (v *MonitorV2DefinitionInput) GetMaxAlertsPerHour() *types.Int64Scalar {
 	return v.MaxAlertsPerHour
 }
+
+// GetKeepFiringFor returns MonitorV2DefinitionInput.KeepFiringFor, and is useful for accessing the field via an interface.
+func (v *MonitorV2DefinitionInput) GetKeepFiringFor() *types.DurationScalar { return v.KeepFiringFor }
 
 // GetGroupings returns MonitorV2DefinitionInput.Groupings, and is useful for accessing the field via an interface.
 func (v *MonitorV2DefinitionInput) GetGroupings() []MonitorV2ColumnInput { return v.Groupings }
@@ -15391,6 +15401,7 @@ fragment MonitorV2Definition on MonitorV2Definition {
 	lookbackTime
 	dataStabilizationDelay
 	maxAlertsPerHour
+	keepFiringFor
 	groupings {
 		... MonitorV2Column
 	}
@@ -19174,6 +19185,7 @@ fragment MonitorV2Definition on MonitorV2Definition {
 	lookbackTime
 	dataStabilizationDelay
 	maxAlertsPerHour
+	keepFiringFor
 	groupings {
 		... MonitorV2Column
 	}
@@ -20976,6 +20988,7 @@ fragment MonitorV2Definition on MonitorV2Definition {
 	lookbackTime
 	dataStabilizationDelay
 	maxAlertsPerHour
+	keepFiringFor
 	groupings {
 		... MonitorV2Column
 	}
@@ -21994,6 +22007,7 @@ fragment MonitorV2Definition on MonitorV2Definition {
 	lookbackTime
 	dataStabilizationDelay
 	maxAlertsPerHour
+	keepFiringFor
 	groupings {
 		... MonitorV2Column
 	}
@@ -22318,6 +22332,7 @@ fragment MonitorV2Definition on MonitorV2Definition {
 	lookbackTime
 	dataStabilizationDelay
 	maxAlertsPerHour
+	keepFiringFor
 	groupings {
 		... MonitorV2Column
 	}
@@ -24060,6 +24075,7 @@ fragment MonitorV2Definition on MonitorV2Definition {
 	lookbackTime
 	dataStabilizationDelay
 	maxAlertsPerHour
+	keepFiringFor
 	groupings {
 		... MonitorV2Column
 	}

@@ -93,6 +93,8 @@ schema:
     optionally describes a duration that must be satisfied by this monitor. It applies to all rules, but is only applicable to rule kinds that utilize it.
   data_stabilization_delay: |
     expresses the minimum time that should elapse before data is considered "good enough" to evaluate. Choosing a delay really depends on the expectations of latency of data and whether data is expected to arrive later than other data and thus would change previously evaluated results.
+  keep_firing_for: |
+    Keeps an alert active after its condition stops matching. Must be greater than `0s` and no more than `72h`. Not supported for promote or composite monitors, or for cron monitors using `per_run` alarm mode.
   max_alerts_per_hour: |
     Overrides the default value of max alerts generated in a single hour before the monitor is deactivated for safety. A value of 0 means "no limit". If unset, defaults to 100 (note that we use -1 in the Terraform state to indicate null/unset due to Terraform limitations).
   groupings: |
