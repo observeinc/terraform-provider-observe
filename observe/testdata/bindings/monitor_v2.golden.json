@@ -38,6 +38,7 @@
     {
       "action": [],
       "conditions": [],
+      "fallback": false,
       "levels": [
         "error"
       ],
@@ -48,6 +49,7 @@
     {
       "action": [],
       "conditions": [],
+      "fallback": false,
       "levels": [],
       "oid": "o:::monitorv2action:41000799",
       "send_end_notifications": false,

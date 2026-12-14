@@ -2708,3 +2708,87 @@ func TestAccObserveMonitorV2AiTriagingMode(t *testing.T) {
 		},
 	})
 }
+
+func TestMonitorV2ActionFallbackCustomizeDiff(t *testing.T) {
+	const act = "o:::monitorv2action:41000799"
+	condition := []interface{}{map[string]interface{}{
+		"compare_terms": []interface{}{map[string]interface{}{
+			"comparison": []interface{}{map[string]interface{}{"compare_fn": "equal", "value_string": []interface{}{"x"}}},
+			"column":     []interface{}{map[string]interface{}{"name": "col"}},
+		}},
+	}}
+	fallback := map[string]interface{}{"oid": act, "fallback": true}
+	cases := []struct {
+		name    string
+		actions []interface{}
+		wantErr string
+	}{
+		{"no actions", nil, ""},
+		{"one fallback", []interface{}{
+			map[string]interface{}{"oid": act, "levels": []interface{}{"error"}},
+			fallback,
+		}, ""},
+		{"fallback with levels", []interface{}{
+			map[string]interface{}{"oid": act, "fallback": true, "levels": []interface{}{"error"}},
+		}, "takes no levels or conditions"},
+		{"fallback with conditions", []interface{}{
+			map[string]interface{}{"oid": act, "fallback": true, "conditions": condition},
+		}, "takes no levels or conditions"},
+		{"two fallbacks", []interface{}{fallback, fallback}, "only one fallback"},
+		{"levels with explicit false", []interface{}{
+			map[string]interface{}{"oid": act, "fallback": false, "levels": []interface{}{"error"}},
+		}, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := monitorV2TestRaw()
+			if tc.actions != nil {
+				raw["actions"] = tc.actions
+			}
+			sm := schema.InternalMap(resourceMonitorV2().Schema)
+			_, err := sm.Diff(context.Background(), nil, terraform.NewResourceConfigRaw(raw), resourceMonitorV2CustomizeDiff, nil, true)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestNewMonitorV2ActionAndRelation_Fallback(t *testing.T) {
+	raw := monitorV2TestRaw()
+	raw["actions"] = []interface{}{
+		map[string]interface{}{"oid": "o:::monitorv2action:41000799", "fallback": true},
+		map[string]interface{}{"oid": "o:::monitorv2action:41000800"},
+	}
+	data := schema.TestResourceDataRaw(t, resourceMonitorV2().Schema, raw)
+
+	first, diags := newMonitorV2ActionAndRelation("actions.0.", data)
+	if diags.HasError() {
+		t.Fatalf("unexpected diags: %v", diags)
+	}
+	if first.Fallback == nil || !*first.Fallback {
+		t.Fatalf("expected fallback = true, got %v", first.Fallback)
+	}
+	second, diags := newMonitorV2ActionAndRelation("actions.1.", data)
+	if diags.HasError() {
+		t.Fatalf("unexpected diags: %v", diags)
+	}
+	if second.Fallback != nil {
+		t.Fatalf("expected fallback to be omitted when false, got %v", *second.Fallback)
+	}
+}
+
+func TestMonitorV2FlattenActionRule_Fallback(t *testing.T) {
+	yes := true
+	rule := monitorV2FlattenActionRule(context.Background(), nil, gql.MonitorV2ActionRule{Fallback: &yes}).(map[string]interface{})
+	if rule["fallback"] != true {
+		t.Fatalf("expected fallback = true, got %v", rule["fallback"])
+	}
+}

@@ -134,6 +134,7 @@ Optional:
 
 - `action` (Block List, Max: 1) This value should be used for creating inline private actions. (see [below for nested schema](#nestedblock--actions--action))
 - `conditions` (Block List, Max: 1) Optional conditions that can be AND'd with levels to match the action. (see [below for nested schema](#nestedblock--actions--conditions))
+- `fallback` (Boolean) If true, this action fires only when no other action of the monitor matches an alarm. A fallback action takes no `levels` or `conditions`, and a monitor can have at most one.
 - `levels` (List of String) The alarm level(s) at which this monitor should trigger this shared action.
 - `oid` (String) The OID of this shared action. This should be used for existing shared actions.
 - `send_end_notifications` (Boolean) If true, notifications will be sent if the monitor stops triggering.

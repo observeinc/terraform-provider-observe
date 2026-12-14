@@ -29,6 +29,9 @@ func resourceCompositeMonitor() *schema.Resource {
 		ReadContext:   resourceCompositeMonitorRead,
 		UpdateContext: resourceCompositeMonitorUpdate,
 		DeleteContext: resourceCompositeMonitorDelete,
+		CustomizeDiff: func(ctx context.Context, d *schema.ResourceDiff, meta interface{}) error {
+			return validateMonitorV2ActionFallbacks(d)
+		},
 		Importer: &schema.ResourceImporter{
 			StateContext: schema.ImportStatePassthroughContext,
 		},
@@ -309,6 +312,7 @@ func newCompositeMonitorActionRuleInputs(data *schema.ResourceData) ([]rest.Moni
 func compositeMonitorActionRuleFromGQL(in gql.MonitorV2ActionAndRelationInput) (*rest.MonitorActionRuleInput, error) {
 	out := &rest.MonitorActionRuleInput{
 		SendEndNotifications: in.SendEndNotifications,
+		Fallback:             in.Fallback,
 	}
 	if in.ActionID != nil {
 		out.Action = &rest.IdRef{Id: *in.ActionID}
@@ -542,6 +546,7 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule) (map[string]int
 	}
 	rule["levels"] = levels
 	rule["send_end_notifications"] = a.SendEndNotifications
+	rule["fallback"] = a.Fallback
 	if a.SendRemindersIntervalSeconds != nil {
 		rule["send_reminders_interval"] = time.Duration(*a.SendRemindersIntervalSeconds * float64(time.Second)).String()
 	}
