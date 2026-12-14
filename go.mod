@@ -1,6 +1,6 @@
 module github.com/observeinc/terraform-provider-observe
 
-go 1.26.10
+go 1.27.5
 
 require (
 	github.com/Khan/genqlient v0.6.0
