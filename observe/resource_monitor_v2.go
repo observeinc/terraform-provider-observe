@@ -62,6 +62,31 @@ func validateMonitorV2AiSreInvestigationWindow(i interface{}, path cty.Path) dia
 	return nil
 }
 
+func validateMonitorV2KeepFiringFor(i interface{}, path cty.Path) diag.Diagnostics {
+	value := i.(string)
+	if value == "" {
+		return nil
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil {
+		return diag.Diagnostics{{
+			Severity:      diag.Error,
+			Summary:       "Invalid field",
+			Detail:        err.Error(),
+			AttributePath: path,
+		}}
+	}
+	if duration <= 0 || duration > 72*time.Hour {
+		return diag.Diagnostics{{
+			Severity:      diag.Error,
+			Summary:       "Invalid field",
+			Detail:        "keep_firing_for must be greater than 0 and no more than 72h",
+			AttributePath: path,
+		}}
+	}
+	return nil
+}
+
 func resourceMonitorV2() *schema.Resource {
 	return &schema.Resource{
 		Description:   descriptions.Get("monitorv2", "description"),
@@ -474,6 +499,13 @@ func resourceMonitorV2() *schema.Resource {
 				ValidateDiagFunc: validateTimeDuration,
 				DiffSuppressFunc: diffSuppressTimeDurationZeroDistinctFromEmpty,
 				Description:      descriptions.Get("monitorv2", "schema", "data_stabilization_delay"),
+			},
+			"keep_firing_for": { // Duration
+				Type:             schema.TypeString,
+				Optional:         true,
+				ValidateDiagFunc: validateMonitorV2KeepFiringFor,
+				DiffSuppressFunc: diffSuppressDuration,
+				Description:      descriptions.Get("monitorv2", "schema", "keep_firing_for"),
 			},
 			// The terraform sdk is unable to distinguish between an explicit 0 and an unset value,
 			// which is relevant here since unset means use the default (100 at time of writing),
@@ -1140,6 +1172,8 @@ func monitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2, data *
 		}
 	}
 
+	diags = append(diags, monitorV2KeepFiringForToResourceData(monitor.Definition.KeepFiringFor, data)...)
+
 	if monitor.Definition.MaxAlertsPerHour != nil {
 		if err := data.Set("max_alerts_per_hour", monitor.Definition.MaxAlertsPerHour); err != nil {
 			diags = append(diags, diag.FromErr(err)...)
@@ -1179,6 +1213,17 @@ func monitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2, data *
 		}
 	}
 
+	return diags
+}
+
+func monitorV2KeepFiringForToResourceData(keepFiringFor *types.DurationScalar, data *schema.ResourceData) (diags diag.Diagnostics) {
+	value := ""
+	if keepFiringFor != nil {
+		value = keepFiringFor.String()
+	}
+	if err := data.Set("keep_firing_for", value); err != nil {
+		diags = append(diags, diag.FromErr(err)...)
+	}
 	return diags
 }
 
@@ -1376,7 +1421,57 @@ func resourceMonitorV2CustomizeDiff(ctx context.Context, d *schema.ResourceDiff,
 			return fmt.Errorf("ai_sre_trigger_levels can't list %q with other levels", monitorV2AiSreNoTriggerLevel)
 		}
 	}
+	if !d.NewValueKnown("keep_firing_for") {
+		return nil
+	}
+	if _, ok := d.GetOk("keep_firing_for"); !ok {
+		return nil
+	}
+	if d.NewValueKnown("rule_kind") {
+		switch ruleKind := canonicalMonitorV2RuleKind(d.Get("rule_kind").(string)); ruleKind {
+		case gql.MonitorV2RuleKindPromote, gql.MonitorV2RuleKindComposite:
+			return fmt.Errorf("keep_firing_for is not supported for rule_kind %s", ruleKind)
+		}
+	}
+	if !d.NewValueKnown("scheduling") {
+		return nil
+	}
+	if _, ok := d.GetOk("scheduling.0.scheduled"); !ok {
+		return nil
+	}
+	if !d.NewValueKnown("scheduling.0.scheduled.0.alarm_mode") {
+		return nil
+	}
+	alarmMode := d.Get("scheduling.0.scheduled.0.alarm_mode").(string)
+	if alarmMode == "" || canonicalMonitorV2AlarmMode(alarmMode) == gql.MonitorV2AlarmModePerrun {
+		return fmt.Errorf("keep_firing_for is not supported for cron alarm_mode PerRun")
+	}
 	return nil
+}
+
+func canonicalMonitorV2RuleKind(value string) gql.MonitorV2RuleKind {
+	for _, candidate := range gql.AllMonitorV2RuleKinds {
+		if monitorV2EnumValuesEqual(value, string(candidate)) {
+			return candidate
+		}
+	}
+	if monitorV2EnumValuesEqual(value, string(gql.MonitorV2RuleKindComposite)) {
+		return gql.MonitorV2RuleKindComposite
+	}
+	return gql.MonitorV2RuleKind(toCamel(value))
+}
+
+func canonicalMonitorV2AlarmMode(value string) gql.MonitorV2AlarmMode {
+	for _, candidate := range gql.AllMonitorV2AlarmModes {
+		if monitorV2EnumValuesEqual(value, string(candidate)) {
+			return candidate
+		}
+	}
+	return gql.MonitorV2AlarmMode(toCamel(value))
+}
+
+func monitorV2EnumValuesEqual(value, candidate string) bool {
+	return strings.EqualFold(strings.ReplaceAll(value, "_", ""), strings.ReplaceAll(candidate, "_", ""))
 }
 
 func monitorV2FlattenAnomalyRule(gqlAnomaly gql.MonitorV2AnomalyRule) []interface{} {
@@ -1635,13 +1730,13 @@ func newMonitorV2Input(data *schema.ResourceData, defaultOpalVersion *string) (i
 	if diags.HasError() {
 		return nil, diags
 	}
-	ruleKind := toCamel(data.Get("rule_kind").(string))
+	ruleKind := canonicalMonitorV2RuleKind(data.Get("rule_kind").(string))
 	name := data.Get("name").(string)
 
 	// instantiation
 	input = &gql.MonitorV2Input{
 		Definition: *definitionInput,
-		RuleKind:   gql.MonitorV2RuleKind(ruleKind),
+		RuleKind:   ruleKind,
 		Name:       name,
 	}
 
@@ -1733,6 +1828,13 @@ func newMonitorV2DefinitionInput(data *schema.ResourceData, defaultOpalVersion *
 	if v, ok := data.GetOk("data_stabilization_delay"); ok {
 		dataStabilizationDelay, _ := types.ParseDurationScalar(v.(string))
 		defnInput.DataStabilizationDelay = dataStabilizationDelay
+	}
+	if v, ok := data.GetOk("keep_firing_for"); ok {
+		keepFiringFor, err := types.ParseDurationScalar(v.(string))
+		if err != nil {
+			return nil, diag.Errorf("keep_firing_for is invalid: %s", err.Error())
+		}
+		defnInput.KeepFiringFor = keepFiringFor
 	}
 	// -1 is a sentinel value to indicate null, see comments above for max_alerts_per_hour
 	// (don't want to use GetOk since 0 is a valid value here, and GetOk would return !ok for 0)
@@ -1892,7 +1994,7 @@ func newMonitorV2ScheduledScheduleInput(path string, data *schema.ResourceData) 
 	// backend, which rejects any non-nil alarmMode when the flag is off. Only
 	// send a value when the user explicitly set one (mirrors raw_cron above).
 	if v, ok := data.GetOk(fmt.Sprintf("%salarm_mode", path)); ok {
-		alarmMode := gql.MonitorV2AlarmMode(toCamel(v.(string)))
+		alarmMode := canonicalMonitorV2AlarmMode(v.(string))
 		cron.AlarmMode = &alarmMode
 	}
 

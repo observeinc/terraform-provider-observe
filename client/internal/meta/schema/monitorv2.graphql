@@ -940,6 +940,11 @@ type MonitorV2Definition @goModel(model: "observe/meta/metatypes.MonitorV2Defini
     """
     maxAlertsPerHour: Int64
     """
+    KeepFiringFor keeps an alarm active after its condition stops matching.
+    Omit it to use the legacy behavior. The maximum duration is 72 hours.
+    """
+    keepFiringFor: Duration
+    """
     Groupings describes the groups that logically separate events/rows/etc from each other.
     When the input monitor dataset is of type resource and the monitor strategy is of type promote, this field should
     either be left empty to be mutated with the primary keys of the resource dataset or it should only contain the
@@ -989,6 +994,7 @@ input MonitorV2DefinitionInput @goModel(model: "observe/meta/metatypes.MonitorV2
     lookbackTime: Duration
     dataStabilizationDelay: Duration
     maxAlertsPerHour: Int64
+    keepFiringFor: Duration
     groupings: [MonitorV2ColumnInput!]
     scheduling: MonitorV2SchedulingInput
     customVariables: JsonObject
@@ -1871,6 +1877,19 @@ type MonitorV2Alarm @goModel(model: "observe/meta/metatypes.MonitorV2Alarm") {
     """
     isActive: Boolean!
     """
+    FiringState distinguishes an active alert whose condition is still firing
+    from one retained in recovery. It is null after the alert ends or is
+    retracted.
+    """
+    firingState: MonitorV2AlarmFiringState
+    """
+    ConditionEndedAt is the event time when the condition most recently ended.
+    It is visible while Recovering and after an alert ends, but remains null
+    for Firing alerts, including a reasserted alert with retained internal
+    recovery boundaries.
+    """
+    conditionEndedAt: MonitorV2AlarmConditionEndTime
+    """
     Level is the severity the user configured in the monitor to be alerted on.
     """
     level: MonitorV2AlarmLevel!
@@ -2444,6 +2463,19 @@ enum MonitorV2AlarmStatus @goModel(model: "observe/meta/metatypes.MonitorV2Alarm
     Ended
     Retracted
 }
+
+"""
+MonitorV2AlarmFiringState represents the condition phase of an active alarm.
+"""
+enum MonitorV2AlarmFiringState @goModel(model: "observe/meta/metatypes.MonitorV2AlarmFiringState") {
+    Firing
+    Recovering
+}
+
+"""
+RFC3339 condition-end event time, preserving fractional-second precision.
+"""
+scalar MonitorV2AlarmConditionEndTime @goModel(model: "observe/meta/metatypes.MonitorV2AlarmConditionEndTime")
 
 """
 MonitorV2AlarmCountByMonitor represents the count of alarms for a specific monitor.

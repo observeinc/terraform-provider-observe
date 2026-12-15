@@ -391,6 +391,11 @@ func dataSourceMonitorV2() *schema.Resource {
 				Computed:    true,
 				Description: descriptions.Get("monitorv2", "schema", "data_stabilization_delay"),
 			},
+			"keep_firing_for": { // Duration
+				Type:        schema.TypeString,
+				Computed:    true,
+				Description: descriptions.Get("monitorv2", "schema", "keep_firing_for"),
+			},
 			"max_alerts_per_hour": { //Int64
 				Type:        schema.TypeInt,
 				Computed:    true,

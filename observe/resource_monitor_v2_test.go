@@ -942,7 +942,12 @@ func TestNewMonitorV2ScheduledScheduleInput_AlarmMode(t *testing.T) {
 	}{
 		{"unset", nil, nil},
 		{"ongoing", "ongoing", amPtr(gql.MonitorV2AlarmModeOngoing)},
+		{"uppercase ongoing", "ONGOING", amPtr(gql.MonitorV2AlarmModeOngoing)},
+		{"mixed case ongoing", "OnGoInG", amPtr(gql.MonitorV2AlarmModeOngoing)},
 		{"per_run", "per_run", amPtr(gql.MonitorV2AlarmModePerrun)},
+		{"uppercase per_run", "PER_RUN", amPtr(gql.MonitorV2AlarmModePerrun)},
+		{"mixed case per_run", "PeR_rUn", amPtr(gql.MonitorV2AlarmModePerrun)},
+		{"unknown preserves prior camel casing", "future_mode", amPtr(gql.MonitorV2AlarmMode("FutureMode"))},
 	}
 
 	for _, tc := range cases {
@@ -2409,6 +2414,47 @@ func monitorV2TestRaw() map[string]interface{} {
 	}
 }
 
+func TestNewMonitorV2InputRuleKindCanonicalization(t *testing.T) {
+	cases := []struct {
+		name     string
+		ruleKind string
+		want     gql.MonitorV2RuleKind
+	}{
+		{name: "lowercase count", ruleKind: "count", want: gql.MonitorV2RuleKindCount},
+		{name: "uppercase count", ruleKind: "COUNT", want: gql.MonitorV2RuleKindCount},
+		{name: "mixed case count", ruleKind: "CoUnT", want: gql.MonitorV2RuleKindCount},
+		{name: "uppercase promote", ruleKind: "PROMOTE", want: gql.MonitorV2RuleKindPromote},
+		{name: "mixed case promote", ruleKind: "ProMoTe", want: gql.MonitorV2RuleKindPromote},
+		{name: "uppercase composite", ruleKind: "COMPOSITE", want: gql.MonitorV2RuleKindComposite},
+		{name: "mixed case composite", ruleKind: "CoMpOsItE", want: gql.MonitorV2RuleKindComposite},
+		{name: "unknown preserves prior camel casing", ruleKind: "future_kind", want: gql.MonitorV2RuleKind("FutureKind")},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			raw := monitorV2TestRaw()
+			raw["rule_kind"] = test.ruleKind
+			data := schema.TestResourceDataRaw(t, resourceMonitorV2().Schema, raw)
+
+			input, diags := newMonitorV2Input(data, nil)
+			if diags.HasError() {
+				t.Fatalf("unexpected diagnostics: %v", diags)
+			}
+			if input.RuleKind != test.want {
+				t.Fatalf("expected RuleKind %q, got %q", test.want, input.RuleKind)
+			}
+		})
+	}
+}
+
+func TestMonitorV2CompositeRuleKindUsesGlobalValidation(t *testing.T) {
+	validator := resourceMonitorV2().Schema["rule_kind"].ValidateDiagFunc
+	diags := validator("composite", cty.Path{cty.GetAttrStep{Name: "rule_kind"}})
+	if len(diags) != 1 || !strings.Contains(diags[0].Summary, "expected composite to be one of [anomaly count promote threshold]") {
+		t.Fatalf("expected the global rule_kind validation error for Composite, got %v", diags)
+	}
+}
+
 func TestNewMonitorV2Input_AiSreLimits(t *testing.T) {
 	t.Run("unset", func(t *testing.T) {
 		data := schema.TestResourceDataRaw(t, resourceMonitorV2().Schema, monitorV2TestRaw())
@@ -2704,6 +2750,348 @@ func TestAccObserveMonitorV2AiTriagingMode(t *testing.T) {
 				// Dropping the attributes resets them to the defaults.
 				Config: config(""),
 				Check:  defaults,
+			},
+		},
+	})
+}
+
+func TestMonitorV2KeepFiringForSchema(t *testing.T) {
+	field, ok := resourceMonitorV2().Schema["keep_firing_for"]
+	if !ok {
+		t.Fatal("keep_firing_for field missing from the resource schema")
+	}
+	if !field.Optional || field.Computed {
+		t.Error("resource keep_firing_for should be Optional and not Computed")
+	}
+	if field.Default != nil {
+		t.Errorf("resource keep_firing_for should not have a default, got %v", field.Default)
+	}
+	if field.ValidateDiagFunc == nil {
+		t.Error("resource keep_firing_for should have a ValidateDiagFunc")
+	}
+	if field.DiffSuppressFunc == nil {
+		t.Error("resource keep_firing_for should have a DiffSuppressFunc")
+	} else if !field.DiffSuppressFunc("keep_firing_for", "1h", "60m", nil) {
+		t.Error("resource keep_firing_for should suppress equivalent duration spellings")
+	}
+
+	dataSourceField, ok := dataSourceMonitorV2().Schema["keep_firing_for"]
+	if !ok {
+		t.Fatal("keep_firing_for field missing from the data source schema")
+	}
+	if !dataSourceField.Computed || dataSourceField.Optional {
+		t.Error("data source keep_firing_for should be Computed and not Optional")
+	}
+}
+
+func TestValidateMonitorV2KeepFiringFor(t *testing.T) {
+	for _, value := range []string{"", "1ns", "1m", "72h", "4320m"} {
+		t.Run("valid_"+value, func(t *testing.T) {
+			if diags := validateMonitorV2KeepFiringFor(value, nil); diags.HasError() {
+				t.Fatalf("expected %q to be valid, got %v", value, diags)
+			}
+		})
+	}
+
+	for _, value := range []string{"0s", "-1ns", "72h1ns", "not-a-duration"} {
+		t.Run("invalid_"+value, func(t *testing.T) {
+			if diags := validateMonitorV2KeepFiringFor(value, nil); !diags.HasError() {
+				t.Fatalf("expected %q to be invalid", value)
+			}
+		})
+	}
+}
+
+func TestNewMonitorV2DefinitionInputKeepFiringFor(t *testing.T) {
+	t.Run("unset is omitted", func(t *testing.T) {
+		data := schema.TestResourceDataRaw(t, resourceMonitorV2().Schema, monitorV2TestRaw())
+		input, diags := newMonitorV2DefinitionInput(data, nil)
+		if diags.HasError() {
+			t.Fatalf("unexpected diags: %v", diags)
+		}
+		if input.KeepFiringFor != nil {
+			t.Fatalf("expected nil keepFiringFor, got %v", input.KeepFiringFor)
+		}
+		encoded, err := json.Marshal(input)
+		if err != nil {
+			t.Fatalf("marshal input: %v", err)
+		}
+		if strings.Contains(string(encoded), `"keepFiringFor"`) {
+			t.Fatalf("unset keepFiringFor must be omitted, got %s", encoded)
+		}
+	})
+
+	t.Run("set is expanded", func(t *testing.T) {
+		raw := monitorV2TestRaw()
+		raw["keep_firing_for"] = "90m"
+		data := schema.TestResourceDataRaw(t, resourceMonitorV2().Schema, raw)
+		input, diags := newMonitorV2DefinitionInput(data, nil)
+		if diags.HasError() {
+			t.Fatalf("unexpected diags: %v", diags)
+		}
+		if input.KeepFiringFor == nil || input.KeepFiringFor.String() != "1h30m0s" {
+			t.Fatalf("expected keepFiringFor 1h30m0s, got %v", input.KeepFiringFor)
+		}
+	})
+}
+
+func TestMonitorV2KeepFiringForToResourceData(t *testing.T) {
+	duration, err := types.ParseDurationScalar("90m")
+	if err != nil {
+		t.Fatalf("parse duration: %v", err)
+	}
+
+	for _, test := range []struct {
+		name  string
+		value *types.DurationScalar
+		want  string
+	}{
+		{name: "set", value: duration, want: "1h30m0s"},
+		{name: "null clears stale state", value: nil, want: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			data := schema.TestResourceDataRaw(t, resourceMonitorV2().Schema, map[string]interface{}{
+				"keep_firing_for": "1h",
+			})
+			if diags := monitorV2KeepFiringForToResourceData(test.value, data); diags.HasError() {
+				t.Fatalf("unexpected diags: %v", diags)
+			}
+			if got := data.Get("keep_firing_for").(string); got != test.want {
+				t.Fatalf("expected %q, got %q", test.want, got)
+			}
+		})
+	}
+}
+
+func TestMonitorV2KeepFiringForCustomizeDiff(t *testing.T) {
+	scheduled := func(alarmMode interface{}) []interface{} {
+		schedule := map[string]interface{}{
+			"raw_cron": "0 * * * *",
+			"timezone": "UTC",
+		}
+		if alarmMode != nil {
+			schedule["alarm_mode"] = alarmMode
+		}
+		return []interface{}{map[string]interface{}{
+			"scheduled": []interface{}{schedule},
+		}}
+	}
+	transform := []interface{}{map[string]interface{}{
+		"transform": []interface{}{map[string]interface{}{"freshness_goal": "15m"}},
+	}}
+	interval := []interface{}{map[string]interface{}{
+		"interval": []interface{}{map[string]interface{}{"interval": "5m", "randomize": "1m"}},
+	}}
+
+	cases := []struct {
+		name       string
+		ruleKind   interface{}
+		keepFiring interface{}
+		scheduling interface{}
+		wantErr    string
+	}{
+		{name: "count default transform", ruleKind: "count", keepFiring: "1h"},
+		{name: "uppercase count default transform", ruleKind: "COUNT", keepFiring: "1h"},
+		{name: "mixed case count default transform", ruleKind: "CoUnT", keepFiring: "1h"},
+		{name: "count explicit transform", ruleKind: "count", keepFiring: "1h", scheduling: transform},
+		{name: "uppercase count explicit transform", ruleKind: "COUNT", keepFiring: "1h", scheduling: transform},
+		{name: "mixed case count explicit transform", ruleKind: "CoUnT", keepFiring: "1h", scheduling: transform},
+		{name: "count interval", ruleKind: "count", keepFiring: "1h", scheduling: interval},
+		{name: "uppercase count interval", ruleKind: "COUNT", keepFiring: "1h", scheduling: interval},
+		{name: "mixed case count interval", ruleKind: "CoUnT", keepFiring: "1h", scheduling: interval},
+		{name: "count explicit ongoing", ruleKind: "count", keepFiring: "1h", scheduling: scheduled("ongoing")},
+		{name: "uppercase count and ongoing", ruleKind: "COUNT", keepFiring: "1h", scheduling: scheduled("ONGOING")},
+		{name: "mixed case count and ongoing", ruleKind: "CoUnT", keepFiring: "1h", scheduling: scheduled("OnGoInG")},
+		{name: "unset allows promote", ruleKind: "promote"},
+		{name: "promote rejected", ruleKind: "promote", keepFiring: "1h", wantErr: "keep_firing_for is not supported for rule_kind Promote"},
+		{name: "uppercase promote rejected", ruleKind: "PROMOTE", keepFiring: "1h", wantErr: "keep_firing_for is not supported for rule_kind Promote"},
+		{name: "mixed case promote rejected", ruleKind: "ProMoTe", keepFiring: "1h", wantErr: "keep_firing_for is not supported for rule_kind Promote"},
+		{name: "composite rejected", ruleKind: "composite", keepFiring: "1h", wantErr: "keep_firing_for is not supported for rule_kind Composite"},
+		{name: "uppercase composite rejected", ruleKind: "COMPOSITE", keepFiring: "1h", wantErr: "keep_firing_for is not supported for rule_kind Composite"},
+		{name: "mixed case composite rejected", ruleKind: "CoMpOsItE", keepFiring: "1h", wantErr: "keep_firing_for is not supported for rule_kind Composite"},
+		{name: "cron per run rejected", ruleKind: "count", keepFiring: "1h", scheduling: scheduled("per_run"), wantErr: "keep_firing_for is not supported for cron alarm_mode PerRun"},
+		{name: "uppercase cron per run rejected", ruleKind: "COUNT", keepFiring: "1h", scheduling: scheduled("PER_RUN"), wantErr: "keep_firing_for is not supported for cron alarm_mode PerRun"},
+		{name: "mixed case cron per run rejected", ruleKind: "CoUnT", keepFiring: "1h", scheduling: scheduled("PeR_rUn"), wantErr: "keep_firing_for is not supported for cron alarm_mode PerRun"},
+		{name: "cron default per run rejected", ruleKind: "count", keepFiring: "1h", scheduling: scheduled(nil), wantErr: "keep_firing_for is not supported for cron alarm_mode PerRun"},
+		{name: "uppercase count cron default per run rejected", ruleKind: "COUNT", keepFiring: "1h", scheduling: scheduled(nil), wantErr: "keep_firing_for is not supported for cron alarm_mode PerRun"},
+		{name: "mixed case count cron default per run rejected", ruleKind: "CoUnT", keepFiring: "1h", scheduling: scheduled(nil), wantErr: "keep_firing_for is not supported for cron alarm_mode PerRun"},
+		{name: "unknown keep firing defers", ruleKind: "promote", keepFiring: testUnknownValue},
+		{name: "unknown rule kind defers", ruleKind: testUnknownValue, keepFiring: "1h"},
+		{name: "unknown rule kind still rejects per run", ruleKind: testUnknownValue, keepFiring: "1h", scheduling: scheduled("per_run"), wantErr: "keep_firing_for is not supported for cron alarm_mode PerRun"},
+		{name: "unknown alarm mode defers", ruleKind: "count", keepFiring: "1h", scheduling: scheduled(testUnknownValue)},
+		{name: "unknown scheduling defers", ruleKind: "count", keepFiring: "1h", scheduling: testUnknownValue},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			raw := monitorV2TestRaw()
+			raw["rule_kind"] = test.ruleKind
+			if test.keepFiring != nil {
+				raw["keep_firing_for"] = test.keepFiring
+			}
+			if test.scheduling != nil {
+				raw["scheduling"] = test.scheduling
+			}
+
+			sm := schema.InternalMap(resourceMonitorV2().Schema)
+			_, err := sm.Diff(
+				context.Background(),
+				nil,
+				terraform.NewResourceConfigRaw(raw),
+				resourceMonitorV2CustomizeDiff,
+				nil,
+				true,
+			)
+			switch {
+			case test.wantErr == "" && err != nil:
+				t.Fatalf("expected no error, got %v", err)
+			case test.wantErr != "" && (err == nil || !strings.Contains(err.Error(), test.wantErr)):
+				t.Fatalf("expected error containing %q, got %v", test.wantErr, err)
+			}
+		})
+	}
+}
+
+func monitorV2KeepFiringForConfig(prefix, ruleKind, keepFiringFor, scheduling string) string {
+	return fmt.Sprintf(monitorV2ConfigPreamble+`
+		resource "observe_monitor_v2" "first" {
+			workspace     = data.observe_workspace.default.oid
+			rule_kind     = %[2]q
+			name          = %[1]q
+			lookback_time = "10m"
+			%[3]s
+			inputs = {
+				"test" = observe_datastream.test.dataset
+			}
+			stage {
+				pipeline = "colmake value:14"
+			}
+			rules {
+				level = "informational"
+				count {
+					compare_values {
+						compare_fn  = "greater"
+						value_int64 = [0]
+					}
+				}
+			}
+			%[4]s
+		}
+
+		data "observe_monitor_v2" "lookup" {
+			id = observe_monitor_v2.first.id
+		}
+	`, prefix, ruleKind, keepFiringFor, scheduling)
+}
+
+func TestAccObserveMonitorV2KeepFiringFor(t *testing.T) {
+	randomPrefix := acctest.RandomWithPrefix("tf")
+	transform := `scheduling {
+		transform {
+			freshness_goal = "15m"
+		}
+	}`
+	cron := func(alarmMode string) string {
+		return fmt.Sprintf(`scheduling {
+			scheduled {
+				raw_cron = "0 * * * *"
+				timezone = "UTC"
+				%s
+			}
+		}`, alarmMode)
+	}
+	withDuration := monitorV2KeepFiringForConfig(randomPrefix, "count", `keep_firing_for = "1h"`, transform)
+	equivalentDuration := monitorV2KeepFiringForConfig(randomPrefix, "count", `keep_firing_for = "60m"`, transform)
+	exactCap := monitorV2KeepFiringForConfig(randomPrefix, "count", `keep_firing_for = "72h"`, transform)
+	ongoing := monitorV2KeepFiringForConfig(randomPrefix, "count", `keep_firing_for = "72h"`, cron(`alarm_mode = "ongoing"`))
+	withoutDuration := monitorV2KeepFiringForConfig(randomPrefix, "count", "", transform)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:  func() { testAccPreCheck(t) },
+		Providers: testAccProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: withDuration,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("observe_monitor_v2.first", "keep_firing_for", "1h0m0s"),
+					resource.TestCheckResourceAttr("data.observe_monitor_v2.lookup", "keep_firing_for", "1h0m0s"),
+				),
+			},
+			testAccPlanOnlyNoDriftStep(withDuration),
+			testAccPlanOnlyNoDriftStep(equivalentDuration),
+			{
+				ResourceName:            "observe_monitor_v2.first",
+				ImportState:             true,
+				ImportStatePersist:      true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"workspace"},
+			},
+			testAccPlanOnlyNoDriftStep(withDuration),
+			{
+				Config: withoutDuration,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("observe_monitor_v2.first", "keep_firing_for", ""),
+					resource.TestCheckResourceAttr("data.observe_monitor_v2.lookup", "keep_firing_for", ""),
+				),
+			},
+			testAccPlanOnlyNoDriftStep(withoutDuration),
+			{
+				ResourceName:            "observe_monitor_v2.first",
+				ImportState:             true,
+				ImportStatePersist:      true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"workspace"},
+			},
+			testAccPlanOnlyNoDriftStep(withoutDuration),
+			{
+				Config: exactCap,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("observe_monitor_v2.first", "keep_firing_for", "72h0m0s"),
+					resource.TestCheckResourceAttr("data.observe_monitor_v2.lookup", "keep_firing_for", "72h0m0s"),
+				),
+			},
+			testAccPlanOnlyNoDriftStep(exactCap),
+			{
+				Config: ongoing,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("observe_monitor_v2.first", "keep_firing_for", "72h0m0s"),
+					resource.TestCheckResourceAttr("observe_monitor_v2.first", "scheduling.0.scheduled.0.alarm_mode", "ongoing"),
+				),
+			},
+			{
+				Config:      monitorV2KeepFiringForConfig(randomPrefix, "count", `keep_firing_for = "0s"`, transform),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile("greater than 0"),
+			},
+			{
+				Config:      monitorV2KeepFiringForConfig(randomPrefix, "count", `keep_firing_for = "-1s"`, transform),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile("greater than 0"),
+			},
+			{
+				Config:      monitorV2KeepFiringForConfig(randomPrefix, "count", `keep_firing_for = "72h1ns"`, transform),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile("no more than 72h"),
+			},
+			{
+				Config:      monitorV2KeepFiringForConfig(randomPrefix, "promote", `keep_firing_for = "1h"`, transform),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile("not supported for rule_kind Promote"),
+			},
+			{
+				Config:      monitorV2KeepFiringForConfig(randomPrefix, "composite", `keep_firing_for = "1h"`, transform),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`expected composite to be one of \[anomaly count promote threshold\]`),
+			},
+			{
+				Config:      monitorV2KeepFiringForConfig(randomPrefix, "count", `keep_firing_for = "1h"`, cron(`alarm_mode = "per_run"`)),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile("not supported for cron alarm_mode PerRun"),
+			},
+			{
+				Config:      monitorV2KeepFiringForConfig(randomPrefix, "count", `keep_firing_for = "1h"`, cron("")),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile("not supported for cron alarm_mode PerRun"),
 			},
 		},
 	})
