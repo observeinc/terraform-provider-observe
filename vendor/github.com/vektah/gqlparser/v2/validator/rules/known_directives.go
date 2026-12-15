@@ -1,18 +1,22 @@
-package validator
+package rules
 
 import (
+	"slices"
+
 	"github.com/vektah/gqlparser/v2/ast"
-	. "github.com/vektah/gqlparser/v2/validator"
+	//nolint:staticcheck // Validator rules each use dot imports for convenience.
+	. "github.com/vektah/gqlparser/v2/validator/core"
 )
 
-func init() {
-	AddRule("KnownDirectives", func(observers *Events, addError AddErrFunc) {
+var KnownDirectivesRule = Rule{
+	Name: "KnownDirectives",
+	RuleFunc: func(observers *Events, addError AddErrFunc) {
 		type mayNotBeUsedDirective struct {
 			Name   string
 			Line   int
 			Column int
 		}
-		var seen map[mayNotBeUsedDirective]bool = map[mayNotBeUsedDirective]bool{}
+		seen := map[mayNotBeUsedDirective]bool{}
 		observers.OnDirective(func(walker *Walker, directive *ast.Directive) {
 			if directive.Definition == nil {
 				addError(
@@ -22,10 +26,8 @@ func init() {
 				return
 			}
 
-			for _, loc := range directive.Definition.Locations {
-				if loc == directive.Location {
-					return
-				}
+			if slices.Contains(directive.Definition.Locations, directive.Location) {
+				return
 			}
 
 			// position must be exists if directive.Definition != nil
@@ -37,11 +39,15 @@ func init() {
 
 			if !seen[tmp] {
 				addError(
-					Message(`Directive "@%s" may not be used on %s.`, directive.Name, directive.Location),
+					Message(
+						`Directive "@%s" may not be used on %s.`,
+						directive.Name,
+						directive.Location,
+					),
 					At(directive.Position),
 				)
 				seen[tmp] = true
 			}
 		})
-	})
+	},
 }
