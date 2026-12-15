@@ -44,9 +44,8 @@ var SingleFieldSubscriptionsRule = Rule{
 }
 
 type topField struct {
-	name        string
-	responseKey string
-	position    *ast.Position
+	name     string
+	position *ast.Position
 }
 
 func retrieveTopFieldNames(selectionSet ast.SelectionSet) []*topField {
@@ -57,17 +56,9 @@ func retrieveTopFieldNames(selectionSet ast.SelectionSet) []*topField {
 		for _, selection := range selectionSet {
 			switch selection := selection.(type) {
 			case *ast.Field:
-				// The response key is the alias when there is one, and the
-				// field name otherwise.  The subscription rule counts the
-				// response keys, not the field names.
-				responseKey := selection.Name
-				if selection.Alias != "" {
-					responseKey = selection.Alias
-				}
 				fields = append(fields, &topField{
-					name:        selection.Name,
-					responseKey: responseKey,
-					position:    selection.GetPosition(),
+					name:     selection.Name,
+					position: selection.GetPosition(),
 				})
 			case *ast.InlineFragment:
 				walk(selection.SelectionSet)
@@ -88,10 +79,10 @@ func retrieveTopFieldNames(selectionSet ast.SelectionSet) []*topField {
 	seen := make(map[string]bool, len(fields))
 	uniquedFields := make([]*topField, 0, len(fields))
 	for _, field := range fields {
-		if !seen[field.responseKey] {
+		if !seen[field.name] {
 			uniquedFields = append(uniquedFields, field)
 		}
-		seen[field.responseKey] = true
+		seen[field.name] = true
 	}
 	return uniquedFields
 }

@@ -20,9 +20,7 @@ type Type struct {
 	NamedType string
 	Elem      *Type
 	NonNull   bool
-	// Position is where the type starts: the "[" of a list type, or the name of a
-	// named type. A trailing "!" does not move it.
-	Position *Position `dump:"-" json:"-"`
+	Position  *Position `dump:"-" json:"-"`
 }
 
 func (t *Type) Name() string {

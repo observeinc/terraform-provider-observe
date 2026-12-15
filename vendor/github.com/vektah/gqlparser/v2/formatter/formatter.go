@@ -3,7 +3,6 @@ package formatter
 import (
 	"fmt"
 	"io"
-	"slices"
 	"sort"
 	"strings"
 
@@ -69,8 +68,6 @@ func NewFormatter(w io.Writer, options ...FormatterOption) Formatter {
 	f := &formatter{
 		indent: "\t",
 		writer: w,
-		// The output starts a line, so its first token gets no space.
-		lineHead: true,
 	}
 	for _, opt := range options {
 		opt(f)
@@ -89,57 +86,20 @@ type formatter struct {
 	omitDescription   bool
 	compacted         bool
 
+	padNext  bool
 	lineHead bool
-	// glueNext is set when the last token written glues to the next one.
-	glueNext bool
 }
 
-// A punct is a punctuation token that glues to a neighbour. Spacing is a
-// property of the tokens: two tokens on a line are separated by a space
-// unless the first glues to what follows it or the second glues to what
-// precedes it. Tokens not listed here, such as words, values, "{" and "=",
-// are spaced on both sides.
-type punct struct {
-	text       string
-	glueBefore bool
-	glueAfter  bool
-}
-
-var (
-	colon      = punct{text: ":", glueBefore: true}
-	comma      = punct{text: ",", glueBefore: true}
-	dollar     = punct{text: "$", glueAfter: true}
-	at         = punct{text: "@", glueAfter: true}
-	hash       = punct{text: "#", glueAfter: true}
-	parenClose = punct{text: ")", glueBefore: true}
-
-	// argsOpen opens arguments, which follow their name directly: f(a: 1).
-	argsOpen = punct{text: "(", glueBefore: true, glueAfter: true}
-	// listOpen opens variable definitions, which are set apart from the
-	// operation or fragment name: query Q ($a: Int).
-	listOpen = punct{text: "(", glueAfter: true}
-	// spreadGlued is a fragment spread in compacted output: ...F.
-	spreadGlued = punct{text: "...", glueAfter: true}
-)
-
-// writeString writes s through the writer's WriteString when it has one,
-// as bytes.Buffer, strings.Builder, os.File and io.Discard do, which
-// saves copying every token into a new []byte.
 func (f *formatter) writeString(s string) {
-	_, _ = io.WriteString(f.writer, s)
+	_, _ = f.writer.Write([]byte(s))
 }
 
-// writeToken writes s after the indent at the start of a line, and
-// otherwise after a space unless either neighbour glues to the other.
-func (f *formatter) writeToken(s string, glueBefore, glueAfter bool) *formatter {
+func (f *formatter) writeIndent() *formatter {
 	if f.lineHead {
 		f.writeString(strings.Repeat(f.indent, f.indentSize))
-		f.lineHead = false
-	} else if !f.glueNext && !glueBefore {
-		f.writeString(" ")
 	}
-	f.writeString(s)
-	f.glueNext = glueAfter
+	f.lineHead = false
+	f.padNext = false
 
 	return f
 }
@@ -147,44 +107,51 @@ func (f *formatter) writeToken(s string, glueBefore, glueAfter bool) *formatter 
 func (f *formatter) WriteNewline() *formatter {
 	f.writeString("\n")
 	f.lineHead = true
-	f.glueNext = false
+	f.padNext = false
 
 	return f
 }
 
-// WriteWord writes a name, keyword or type, trimmed and spaced on both sides.
 func (f *formatter) WriteWord(word string) *formatter {
-	return f.writeToken(strings.TrimSpace(word), false, false)
+	if f.lineHead {
+		f.writeIndent()
+	}
+	if f.padNext {
+		f.writeString(" ")
+	}
+	f.writeString(strings.TrimSpace(word))
+	f.padNext = true
+
+	return f
 }
 
-// WritePunct writes p, spaced as its glue says.
-func (f *formatter) WritePunct(p punct) *formatter {
-	return f.writeToken(p.text, p.glueBefore, p.glueAfter)
+func (f *formatter) WriteString(s string) *formatter {
+	if f.lineHead {
+		f.writeIndent()
+	}
+	if f.padNext {
+		f.writeString(" ")
+	}
+	f.writeString(s)
+	f.padNext = false
+
+	return f
 }
 
-// WriteText writes s unchanged and spaced like a word. Description lines
-// and comment text keep their leading spaces; values and braces have none
-// to trim, so they skip the cost of trimming.
-func (f *formatter) WriteText(s string) *formatter {
-	return f.writeToken(s, false, false)
-}
-
-// WriteDescription writes s as a block string. It always ends with a
-// newline, which formatParenList relies on to lay out described items.
 func (f *formatter) WriteDescription(s string) *formatter {
 	if s == "" || f.omitDescription {
 		return f
 	}
 
-	f.WriteText(`"""`)
+	f.WriteString(`"""`)
 	// An unescaped """ in the description would end the block string early.
 	ss := strings.Split(strings.ReplaceAll(s, `"""`, `\"""`), "\n")
 	f.WriteNewline()
 	for _, s := range ss {
-		f.WriteText(s).WriteNewline()
+		f.WriteString(s).WriteNewline()
 	}
 
-	f.WriteText(`"""`).WriteNewline()
+	f.WriteString(`"""`).WriteNewline()
 
 	return f
 }
@@ -195,6 +162,18 @@ func (f *formatter) IncrementIndent() {
 
 func (f *formatter) DecrementIndent() {
 	f.indentSize--
+}
+
+func (f *formatter) NoPadding() *formatter {
+	f.padNext = false
+
+	return f
+}
+
+func (f *formatter) NeedPadding() *formatter {
+	f.padNext = true
+
+	return f
 }
 
 func (f *formatter) FormatSchema(schema *ast.Schema) {
@@ -213,7 +192,7 @@ func (f *formatter) FormatSchema(schema *ast.Schema) {
 
 			f.FormatDirectiveList(schema.SchemaDirectives)
 
-			f.WriteText("{").WriteNewline()
+			f.WriteString("{").WriteNewline()
 			f.IncrementIndent()
 		}
 	}
@@ -224,22 +203,22 @@ func (f *formatter) FormatSchema(schema *ast.Schema) {
 
 	if needSchema && schema.Query != nil {
 		startSchema()
-		f.WriteWord("query").WritePunct(colon)
+		f.WriteWord("query").NoPadding().WriteString(":").NeedPadding()
 		f.WriteWord(schema.Query.Name).WriteNewline()
 	}
 	if needSchema && schema.Mutation != nil {
 		startSchema()
-		f.WriteWord("mutation").WritePunct(colon)
+		f.WriteWord("mutation").NoPadding().WriteString(":").NeedPadding()
 		f.WriteWord(schema.Mutation.Name).WriteNewline()
 	}
 	if needSchema && schema.Subscription != nil {
 		startSchema()
-		f.WriteWord("subscription").WritePunct(colon)
+		f.WriteWord("subscription").NoPadding().WriteString(":").NeedPadding()
 		f.WriteWord(schema.Subscription.Name).WriteNewline()
 	}
 	if inSchema {
 		f.DecrementIndent()
-		f.WriteText("}").WriteNewline()
+		f.WriteString("}").WriteNewline()
 	} else if len(schema.SchemaDirectives) > 0 {
 		// Schema definition is omitted from output, but it has
 		// directives. Output them as the schema extension to not loose
@@ -353,7 +332,7 @@ func (f *formatter) FormatSchemaDefinitionList(lists ast.SchemaDefinitionList, e
 
 	// Don't output empty schema definition block for extensions
 	if !extension || !f.IsSchemaDefinitionsEmpty(lists) {
-		f.WriteText("{").WriteNewline()
+		f.WriteString("{").WriteNewline()
 		f.IncrementIndent()
 
 		for _, def := range lists {
@@ -363,7 +342,7 @@ func (f *formatter) FormatSchemaDefinitionList(lists ast.SchemaDefinitionList, e
 		f.FormatCommentGroup(endOfDefinitionComment)
 
 		f.DecrementIndent()
-		f.WriteText("}")
+		f.WriteString("}")
 	}
 
 	f.WriteNewline()
@@ -391,7 +370,7 @@ func (f *formatter) FormatOperationTypeDefinitionList(lists ast.OperationTypeDef
 
 func (f *formatter) FormatOperationTypeDefinition(def *ast.OperationTypeDefinition) {
 	f.FormatCommentGroup(def.Comment)
-	f.WriteWord(string(def.Operation)).WritePunct(colon)
+	f.WriteWord(string(def.Operation)).NoPadding().WriteString(":").NeedPadding()
 	f.WriteWord(def.Type)
 	f.WriteNewline()
 }
@@ -401,7 +380,7 @@ func (f *formatter) FormatFieldList(fieldList ast.FieldList, endOfDefComment *as
 		return
 	}
 
-	f.WriteText("{").WriteNewline()
+	f.WriteString("{").WriteNewline()
 	f.IncrementIndent()
 
 	for _, field := range fieldList {
@@ -411,7 +390,7 @@ func (f *formatter) FormatFieldList(fieldList ast.FieldList, endOfDefComment *as
 	f.FormatCommentGroup(endOfDefComment)
 
 	f.DecrementIndent()
-	f.WriteText("}")
+	f.WriteString("}")
 }
 
 func (f *formatter) FormatFieldDefinition(field *ast.FieldDefinition) {
@@ -429,9 +408,9 @@ func (f *formatter) FormatFieldDefinition(field *ast.FieldDefinition) {
 
 	f.FormatCommentGroup(field.AfterDescriptionComment)
 
-	f.WriteWord(field.Name)
+	f.WriteWord(field.Name).NoPadding()
 	f.FormatArgumentDefinitionList(field.Arguments)
-	f.WritePunct(colon)
+	f.NoPadding().WriteString(":").NeedPadding()
 	f.FormatType(field.Type)
 
 	if field.DefaultValue != nil {
@@ -445,21 +424,34 @@ func (f *formatter) FormatFieldDefinition(field *ast.FieldDefinition) {
 }
 
 func (f *formatter) FormatArgumentDefinitionList(lists ast.ArgumentDefinitionList) {
-	formatParenList(
-		f,
-		argsOpen,
-		lists,
-		func(arg *ast.ArgumentDefinition) bool { return arg.Description != "" },
-		(*formatter).FormatArgumentDefinition,
-	)
+	if len(lists) == 0 {
+		return
+	}
+
+	f.WriteString("(")
+	for idx, arg := range lists {
+		f.FormatArgumentDefinition(arg)
+
+		// Skip emitting (insignificant) comma in case it is the
+		// last argument, or we printed a new line in its definition.
+		if idx != len(lists)-1 && arg.Description == "" {
+			f.NoPadding().WriteWord(",")
+		}
+	}
+	f.NoPadding().WriteString(")").NeedPadding()
 }
 
 func (f *formatter) FormatArgumentDefinition(def *ast.ArgumentDefinition) {
 	f.FormatCommentGroup(def.BeforeDescriptionComment)
-	f.WriteDescription(def.Description)
+
+	if def.Description != "" && !f.omitDescription {
+		f.WriteNewline().IncrementIndent()
+		f.WriteDescription(def.Description)
+	}
+
 	f.FormatCommentGroup(def.AfterDescriptionComment)
 
-	f.WriteWord(def.Name).WritePunct(colon)
+	f.WriteWord(def.Name).NoPadding().WriteString(":").NeedPadding()
 	f.FormatType(def.Type)
 
 	if def.DefaultValue != nil {
@@ -467,7 +459,12 @@ func (f *formatter) FormatArgumentDefinition(def *ast.ArgumentDefinition) {
 		f.FormatValue(def.DefaultValue)
 	}
 
-	f.FormatDirectiveList(def.Directives)
+	f.NeedPadding().FormatDirectiveList(def.Directives)
+
+	if def.Description != "" && !f.omitDescription {
+		f.DecrementIndent()
+		f.WriteNewline()
+	}
 }
 
 func (f *formatter) FormatDirectiveLocation(location ast.DirectiveLocation) {
@@ -496,9 +493,12 @@ func (f *formatter) FormatDirectiveDefinition(def *ast.DirectiveDefinition) {
 
 	f.FormatCommentGroup(def.AfterDescriptionComment)
 
-	f.WriteWord("directive").WritePunct(at).WriteWord(def.Name)
+	f.WriteWord("directive").WriteString("@").WriteWord(def.Name)
 
-	f.FormatArgumentDefinitionList(def.Arguments)
+	if len(def.Arguments) != 0 {
+		f.NoPadding()
+		f.FormatArgumentDefinitionList(def.Arguments)
+	}
 
 	f.FormatDirectiveList(def.Directives)
 
@@ -530,7 +530,7 @@ func (f *formatter) FormatDirectiveExtensionList(exts ast.DirectiveDefinitionLis
 func (f *formatter) FormatDirectiveExtension(ext *ast.DirectiveDefinition) {
 	f.FormatCommentGroup(ext.AfterDescriptionComment)
 
-	f.WriteWord("extend").WriteWord("directive").WritePunct(at).WriteWord(ext.Name)
+	f.WriteWord("extend").WriteWord("directive").WriteString("@").WriteWord(ext.Name)
 
 	f.FormatDirectiveList(ext.Directives)
 
@@ -610,7 +610,7 @@ func (f *formatter) FormatEnumValueList(
 		return
 	}
 
-	f.WriteText("{").WriteNewline()
+	f.WriteString("{").WriteNewline()
 	f.IncrementIndent()
 
 	for _, v := range lists {
@@ -620,7 +620,7 @@ func (f *formatter) FormatEnumValueList(
 	f.FormatCommentGroup(endOfDefComment)
 
 	f.DecrementIndent()
-	f.WriteText("}")
+	f.WriteString("}")
 }
 
 func (f *formatter) FormatEnumValueDefinition(def *ast.EnumValueDefinition) {
@@ -648,14 +648,13 @@ func (f *formatter) FormatOperationDefinition(def *ast.OperationDefinition) {
 	f.WriteDescription(def.Description)
 
 	f.WriteWord(string(def.Operation))
-	open := listOpen
 	if def.Name != "" {
 		f.WriteWord(def.Name)
 		if f.compacted {
-			open = argsOpen
+			f.NoPadding()
 		}
 	}
-	f.FormatVariableDefinitionList(def.VariableDefinitions, open)
+	f.FormatVariableDefinitionList(def.VariableDefinitions)
 	f.FormatDirectiveList(def.Directives)
 
 	if len(def.SelectionSet) != 0 {
@@ -675,26 +674,30 @@ func (f *formatter) FormatDirectiveList(lists ast.DirectiveList) {
 }
 
 func (f *formatter) FormatDirective(dir *ast.Directive) {
-	f.WritePunct(at).WriteWord(dir.Name)
+	f.WriteString("@").WriteWord(dir.Name)
 	f.FormatArgumentList(dir.Arguments)
 }
 
 func (f *formatter) FormatArgumentList(lists ast.ArgumentList) {
-	formatParenList(
-		f,
-		argsOpen,
-		lists,
-		// Arguments have no descriptions, so only comments can break the line.
-		func(*ast.Argument) bool { return false },
-		(*formatter).FormatArgument,
-	)
+	if len(lists) == 0 {
+		return
+	}
+	f.NoPadding().WriteString("(")
+	for idx, arg := range lists {
+		f.FormatArgument(arg)
+
+		if idx != len(lists)-1 {
+			f.NoPadding().WriteWord(",")
+		}
+	}
+	f.WriteString(")").NeedPadding()
 }
 
 func (f *formatter) FormatArgument(arg *ast.Argument) {
 	f.FormatCommentGroup(arg.Comment)
 
-	f.WriteWord(arg.Name).WritePunct(colon)
-	f.WriteText(arg.Value.String())
+	f.WriteWord(arg.Name).NoPadding().WriteString(":").NeedPadding()
+	f.WriteString(arg.Value.String())
 }
 
 func (f *formatter) FormatFragmentDefinitionList(lists ast.FragmentDefinitionList) {
@@ -709,7 +712,7 @@ func (f *formatter) FormatFragmentDefinition(def *ast.FragmentDefinition) {
 	f.WriteDescription(def.Description)
 
 	f.WriteWord("fragment").WriteWord(def.Name)
-	f.FormatVariableDefinitionList(def.VariableDefinition, listOpen)
+	f.FormatVariableDefinitionList(def.VariableDefinition)
 	f.WriteWord("on").WriteWord(def.TypeCondition)
 	f.FormatDirectiveList(def.Directives)
 
@@ -719,24 +722,34 @@ func (f *formatter) FormatFragmentDefinition(def *ast.FragmentDefinition) {
 	}
 }
 
-func (f *formatter) FormatVariableDefinitionList(
-	lists ast.VariableDefinitionList,
-	open punct,
-) {
-	formatParenList(
-		f,
-		open,
-		lists,
-		func(def *ast.VariableDefinition) bool { return def.Description != "" },
-		(*formatter).FormatVariableDefinition,
-	)
+func (f *formatter) FormatVariableDefinitionList(lists ast.VariableDefinitionList) {
+	if len(lists) == 0 {
+		return
+	}
+
+	f.WriteString("(")
+	for idx, def := range lists {
+		f.FormatVariableDefinition(def)
+
+		// Skip emitting (insignificant) comma in case it is the
+		// last variable, or we printed a new line in its definition.
+		if idx != len(lists)-1 && (def.Description == "" || f.omitDescription) {
+			f.NoPadding().WriteWord(",")
+		}
+	}
+	f.NoPadding().WriteString(")").NeedPadding()
 }
 
 func (f *formatter) FormatVariableDefinition(def *ast.VariableDefinition) {
 	f.FormatCommentGroup(def.Comment)
-	f.WriteDescription(def.Description)
 
-	f.WritePunct(dollar).WriteWord(def.Variable).WritePunct(colon)
+	described := def.Description != "" && !f.omitDescription
+	if described {
+		f.WriteNewline().IncrementIndent()
+		f.WriteDescription(def.Description)
+	}
+
+	f.WriteString("$").WriteWord(def.Variable).NoPadding().WriteString(":").NeedPadding()
 	f.FormatType(def.Type)
 
 	if def.DefaultValue != nil {
@@ -744,82 +757,13 @@ func (f *formatter) FormatVariableDefinition(def *ast.VariableDefinition) {
 		f.FormatValue(def.DefaultValue)
 	}
 
-	f.FormatDirectiveList(def.Directives)
-}
-
-// formatParenList prints items in parentheses, on one line separated by
-// commas. An item that prints a newline cannot share a line, so then the
-// list puts every item on its own indented line instead, without the
-// commas, which are insignificant in GraphQL.
-//
-// A newline comes from a description or a comment. hasDescription
-// reports whether an item has a description, which WriteDescription always
-// ends with a newline. A comment can sit anywhere inside an item, so with
-// comments on, the list prints each item to see. Values print through
-// ast.Value.String, which quotes them onto one line, so nothing else breaks
-// a list.
-func formatParenList[T any](
-	f *formatter,
-	open punct,
-	items []T,
-	hasDescription func(T) bool,
-	format func(*formatter, T),
-) {
-	if len(items) == 0 {
-		return
-	}
-
-	multiline := slices.ContainsFunc(items, func(item T) bool {
-		if !f.omitDescription && hasDescription(item) {
-			return true
-		}
-		return f.emitComments &&
-			f.printsNewline(func(probe *formatter) { format(probe, item) })
-	})
-
-	f.WritePunct(open)
-	if multiline {
-		f.WriteNewline().IncrementIndent()
-		for _, item := range items {
-			format(f, item)
-			f.WriteNewline()
-		}
+	if described {
 		f.DecrementIndent()
-	} else {
-		for idx, item := range items {
-			if idx > 0 {
-				f.WritePunct(comma)
-			}
-			format(f, item)
-		}
+		f.WriteNewline()
 	}
-	f.WritePunct(parenClose)
-}
 
-// printsNewline reports whether format writes a newline. It asks the
-// printer itself, on a copy of f that discards its output, rather than
-// guessing from the AST which comments get printed.
-func (f *formatter) printsNewline(format func(*formatter)) bool {
-	var seen newlineSeen
-	probe := *f
-	probe.writer = &seen
-	format(&probe)
-	return bool(seen)
-}
-
-// newlineSeen is a writer that records whether a newline was written.
-// The formatter writes to it through WriteString, which needs no copy.
-type newlineSeen bool
-
-func (n *newlineSeen) WriteString(s string) (int, error) {
-	if strings.Contains(s, "\n") {
-		*n = true
-	}
-	return len(s), nil
-}
-
-func (n *newlineSeen) Write(p []byte) (int, error) {
-	return n.WriteString(string(p))
+	// TODO https://github.com/vektah/gqlparser/v2/issues/102
+	//   VariableDefinition : Variable : Type DefaultValue? Directives[Const]?
 }
 
 func (f *formatter) FormatSelectionSet(sets ast.SelectionSet) {
@@ -827,7 +771,7 @@ func (f *formatter) FormatSelectionSet(sets ast.SelectionSet) {
 		return
 	}
 
-	f.WriteText("{").WriteNewline()
+	f.WriteString("{").WriteNewline()
 	f.IncrementIndent()
 
 	for _, sel := range sets {
@@ -835,7 +779,7 @@ func (f *formatter) FormatSelectionSet(sets ast.SelectionSet) {
 	}
 
 	f.DecrementIndent()
-	f.WriteText("}")
+	f.WriteString("}")
 }
 
 func (f *formatter) FormatSelection(selection ast.Selection) {
@@ -860,11 +804,15 @@ func (f *formatter) FormatField(field *ast.Field) {
 	f.FormatCommentGroup(field.Comment)
 
 	if field.Alias != "" && field.Alias != field.Name {
-		f.WriteWord(field.Alias).WritePunct(colon)
+		f.WriteWord(field.Alias).NoPadding().WriteString(":").NeedPadding()
 	}
 	f.WriteWord(field.Name)
 
-	f.FormatArgumentList(field.Arguments)
+	if len(field.Arguments) != 0 {
+		f.NoPadding()
+		f.FormatArgumentList(field.Arguments)
+		f.NeedPadding()
+	}
 
 	f.FormatDirectiveList(field.Directives)
 
@@ -874,10 +822,9 @@ func (f *formatter) FormatField(field *ast.Field) {
 func (f *formatter) FormatFragmentSpread(spread *ast.FragmentSpread) {
 	f.FormatCommentGroup(spread.Comment)
 
+	f.WriteWord("...")
 	if f.compacted {
-		f.WritePunct(spreadGlued)
-	} else {
-		f.WriteWord("...")
+		f.NoPadding()
 	}
 	f.WriteWord(spread.Name)
 
@@ -901,12 +848,10 @@ func (f *formatter) FormatType(t *ast.Type) {
 	f.WriteWord(t.String())
 }
 
-// FormatValue writes value on one line, apart from its comments, which
-// formatParenList relies on to keep a list without comments on one line.
 func (f *formatter) FormatValue(value *ast.Value) {
 	f.FormatCommentGroup(value.Comment)
 
-	f.WriteText(value.String())
+	f.WriteString(value.String())
 }
 
 func (f *formatter) FormatCommentGroup(group *ast.CommentGroup) {
@@ -922,5 +867,5 @@ func (f *formatter) FormatComment(comment *ast.Comment) {
 	if !f.emitComments || comment == nil {
 		return
 	}
-	f.WritePunct(hash).WriteText(comment.Text()).WriteNewline()
+	f.WriteString("#").WriteString(comment.Text()).WriteNewline()
 }
