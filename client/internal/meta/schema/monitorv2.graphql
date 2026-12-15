@@ -1988,6 +1988,11 @@ type MonitorV2ActionRule @goModel(model: "observe/meta/metatypes.MonitorV2Action
     """
     sendRemindersInterval: Duration
     """
+    Dispatch this action only when no other action rule of the monitor matches the alarm.
+    A fallback rule takes no levels or conditions, and a monitor has at most one.
+    """
+    fallback: Boolean
+    """
     Included to be shown as part of the MonitorV2 output.
     """
     definition: MonitorV2ActionDefinition!
@@ -1999,6 +2004,7 @@ input MonitorV2ActionRuleInput @goModel(model: "observe/meta/metatypes.MonitorV2
     conditions: MonitorV2ComparisonExpressionInput
     sendEndNotifications: Boolean
     sendRemindersInterval: Duration
+    fallback: Boolean
 }
 
 
@@ -2520,6 +2526,7 @@ input MonitorV2ActionAndRelationInput @goModel(model: "observe/meta/metatypes.Mo
     conditions: MonitorV2ComparisonExpressionInput
     sendEndNotifications: Boolean
     sendRemindersInterval: Duration
+    fallback: Boolean
 }
 
 """

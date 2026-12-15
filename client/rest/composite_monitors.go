@@ -113,6 +113,7 @@ type MonitorActionRuleInput struct {
 	InlineAction                 *MonitorActionInlineInput         `json:"inlineAction,omitempty"`
 	Levels                       []string                          `json:"levels,omitempty"`
 	Conditions                   *MonitorComparisonExpressionInput `json:"conditions,omitempty"`
+	Fallback                     *bool                             `json:"fallback,omitempty"`
 	SendEndNotifications         *bool                             `json:"sendEndNotifications,omitempty"`
 	SendRemindersIntervalSeconds *float64                          `json:"sendRemindersIntervalSeconds,omitempty"`
 }
@@ -151,6 +152,7 @@ type MonitorActionRule struct {
 	Action                       MonitorActionRef             `json:"action"`
 	Levels                       []string                     `json:"levels"`
 	Conditions                   *MonitorComparisonExpression `json:"conditions"`
+	Fallback                     bool                         `json:"fallback"`
 	SendEndNotifications         bool                         `json:"sendEndNotifications"`
 	SendRemindersIntervalSeconds *float64                     `json:"sendRemindersIntervalSeconds"`
 }

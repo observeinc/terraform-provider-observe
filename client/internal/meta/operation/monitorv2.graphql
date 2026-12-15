@@ -255,6 +255,7 @@ fragment MonitorV2ActionRule on MonitorV2ActionRule {
     }
     sendEndNotifications
     sendRemindersInterval
+    fallback
     # @genqlient(flatten: true)
     definition {
         ...MonitorV2ActionDefinition
@@ -486,6 +487,7 @@ query lookupMonitorV2($workspaceId: ObjectId, $folderId: ObjectId, $nameExact: S
 # @genqlient(for: "MonitorV2ActionRuleInput.conditions", omitempty: true)
 # @genqlient(for: "MonitorV2ActionRuleInput.sendEndNotifications", omitempty: true)
 # @genqlient(for: "MonitorV2ActionRuleInput.sendRemindersInterval", omitempty: true)
+# @genqlient(for: "MonitorV2ActionRuleInput.fallback", omitempty: true)
 mutation saveMonitorV2Relations(
     $monitorId: ObjectId!, 
     $actionRelations: [ActionRelationInput!]
@@ -549,6 +551,7 @@ mutation saveMonitorV2Relations(
 # @genqlient(for: "MonitorV2ActionAndRelationInput.conditions", omitempty: true)
 # @genqlient(for: "MonitorV2ActionAndRelationInput.sendEndNotifications", omitempty: true)
 # @genqlient(for: "MonitorV2ActionAndRelationInput.sendRemindersInterval", omitempty: true)
+# @genqlient(for: "MonitorV2ActionAndRelationInput.fallback", omitempty: true)
 # @genqlient(for: "MonitorV2ComparisonExpressionInput.compareTerms", omitempty: true)
 # @genqlient(for: "MonitorV2ComparisonExpressionInput.subExpressions", omitempty: true)
 # @genqlient(for: "MonitorV2CountRuleInput.compareGroups", omitempty: true)

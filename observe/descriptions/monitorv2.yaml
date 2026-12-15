@@ -206,5 +206,7 @@ schema:
       If true, notifications will be sent if the monitor stops triggering.
     send_reminders_interval: |
       Determines how frequently you will be reminded of an ongoing alert.
+    fallback: |
+      If true, this action fires only when no other action of the monitor matches an alarm. A fallback action takes no `levels` or `conditions`, and a monitor can have at most one.
   _bindings: |
     Internal field. Do not use.

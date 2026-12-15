@@ -723,8 +723,50 @@ func monitorV2ActionRuleResource() *schema.Resource {
 				DiffSuppressFunc: diffSuppressTimeDurationZeroDistinctFromEmpty,
 				Description:      descriptions.Get("monitorv2", "schema", "actions", "send_reminders_interval"),
 			},
+			// ConflictsWith cannot reference sibling attributes inside a list block, so the
+			// exclusion with levels and conditions is enforced in validateMonitorV2ActionFallbacks.
+			"fallback": { // Boolean
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Default:     false,
+				Description: descriptions.Get("monitorv2", "schema", "actions", "fallback"),
+			},
 		},
 	}
+}
+
+// validateMonitorV2ActionFallbacks checks the `actions` blocks of a monitor at plan time: a
+// fallback rule takes no levels or conditions, and a monitor has at most one fallback rule.
+// Shared by observe_monitor_v2 and observe_composite_monitor.
+func validateMonitorV2ActionFallbacks(d interface {
+	Get(string) interface{}
+	NewValueKnown(string) bool
+}) error {
+	if !d.NewValueKnown("actions") {
+		return nil
+	}
+	actions, _ := d.Get("actions").([]interface{})
+	fallbacks := 0
+	for i, a := range actions {
+		rule, ok := a.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if fb, _ := rule["fallback"].(bool); !fb {
+			continue
+		}
+		fallbacks++
+		if levels, _ := rule["levels"].([]interface{}); len(levels) > 0 {
+			return fmt.Errorf("actions.%d: a fallback action rule takes no levels or conditions; remove levels or set fallback = false", i)
+		}
+		if conditions, _ := rule["conditions"].([]interface{}); len(conditions) > 0 {
+			return fmt.Errorf("actions.%d: a fallback action rule takes no levels or conditions; remove conditions or set fallback = false", i)
+		}
+	}
+	if fallbacks > 1 {
+		return fmt.Errorf("a monitor can have only one fallback action rule, found %d", fallbacks)
+	}
+	return nil
 }
 
 func monitorV2ComparisonResource() *schema.Resource {
@@ -1281,6 +1323,9 @@ func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, gql
 	if gqlActionRule.SendRemindersInterval != nil {
 		rules["send_reminders_interval"] = gqlActionRule.SendRemindersInterval.String()
 	}
+	if gqlActionRule.Fallback != nil {
+		rules["fallback"] = *gqlActionRule.Fallback
+	}
 	if gqlActionRule.Conditions != nil && len(gqlActionRule.Conditions.CompareTerms) != 0 {
 		rules["conditions"] = []any{monitorV2FlattenComparisonExpression(gqlActionRule.Conditions)}
 	}
@@ -1376,7 +1421,7 @@ func resourceMonitorV2CustomizeDiff(ctx context.Context, d *schema.ResourceDiff,
 			return fmt.Errorf("ai_sre_trigger_levels can't list %q with other levels", monitorV2AiSreNoTriggerLevel)
 		}
 	}
-	return nil
+	return validateMonitorV2ActionFallbacks(d)
 }
 
 func monitorV2FlattenAnomalyRule(gqlAnomaly gql.MonitorV2AnomalyRule) []interface{} {
@@ -2396,6 +2441,11 @@ func newMonitorV2ActionAndRelation(path string, data *schema.ResourceData) (*gql
 	if v, ok := data.GetOk(fmt.Sprintf("%ssend_end_notifications", path)); ok {
 		boolVal := v.(bool)
 		result.SendEndNotifications = &boolVal
+	}
+
+	if v, ok := data.GetOk(fmt.Sprintf("%sfallback", path)); ok {
+		boolVal := v.(bool)
+		result.Fallback = &boolVal
 	}
 
 	if v, ok := data.GetOk(fmt.Sprintf("%ssend_reminders_interval", path)); ok {

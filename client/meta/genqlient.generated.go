@@ -5491,6 +5491,7 @@ type MonitorV2ActionAndRelationInput struct {
 	Conditions            *MonitorV2ComparisonExpressionInput `json:"conditions,omitempty"`
 	SendEndNotifications  *bool                               `json:"sendEndNotifications,omitempty"`
 	SendRemindersInterval *types.DurationScalar               `json:"sendRemindersInterval,omitempty"`
+	Fallback              *bool                               `json:"fallback,omitempty"`
 }
 
 // GetAction returns MonitorV2ActionAndRelationInput.Action, and is useful for accessing the field via an interface.
@@ -5516,6 +5517,9 @@ func (v *MonitorV2ActionAndRelationInput) GetSendEndNotifications() *bool {
 func (v *MonitorV2ActionAndRelationInput) GetSendRemindersInterval() *types.DurationScalar {
 	return v.SendRemindersInterval
 }
+
+// GetFallback returns MonitorV2ActionAndRelationInput.Fallback, and is useful for accessing the field via an interface.
+func (v *MonitorV2ActionAndRelationInput) GetFallback() *bool { return v.Fallback }
 
 // MonitorV2ActionDefinition includes the GraphQL fields of MonitorV2ActionDefinition requested by the fragment MonitorV2ActionDefinition.
 type MonitorV2ActionDefinition struct {
@@ -5592,6 +5596,9 @@ type MonitorV2ActionRule struct {
 	// Send a reminder notification for as long as the condition is active
 	// on this interval.
 	SendRemindersInterval *types.DurationScalar `json:"sendRemindersInterval"`
+	// Dispatch this action only when no other action rule of the monitor matches the alarm.
+	// A fallback rule takes no levels or conditions, and a monitor has at most one.
+	Fallback *bool `json:"fallback"`
 	// Included to be shown as part of the MonitorV2 output.
 	Definition MonitorV2ActionDefinition `json:"definition"`
 }
@@ -5613,6 +5620,9 @@ func (v *MonitorV2ActionRule) GetSendRemindersInterval() *types.DurationScalar {
 	return v.SendRemindersInterval
 }
 
+// GetFallback returns MonitorV2ActionRule.Fallback, and is useful for accessing the field via an interface.
+func (v *MonitorV2ActionRule) GetFallback() *bool { return v.Fallback }
+
 // GetDefinition returns MonitorV2ActionRule.Definition, and is useful for accessing the field via an interface.
 func (v *MonitorV2ActionRule) GetDefinition() MonitorV2ActionDefinition { return v.Definition }
 
@@ -5622,6 +5632,7 @@ type MonitorV2ActionRuleInput struct {
 	Conditions            *MonitorV2ComparisonExpressionInput `json:"conditions,omitempty"`
 	SendEndNotifications  *bool                               `json:"sendEndNotifications,omitempty"`
 	SendRemindersInterval *types.DurationScalar               `json:"sendRemindersInterval,omitempty"`
+	Fallback              *bool                               `json:"fallback,omitempty"`
 }
 
 // GetActionID returns MonitorV2ActionRuleInput.ActionID, and is useful for accessing the field via an interface.
@@ -5642,6 +5653,9 @@ func (v *MonitorV2ActionRuleInput) GetSendEndNotifications() *bool { return v.Se
 func (v *MonitorV2ActionRuleInput) GetSendRemindersInterval() *types.DurationScalar {
 	return v.SendRemindersInterval
 }
+
+// GetFallback returns MonitorV2ActionRuleInput.Fallback, and is useful for accessing the field via an interface.
+func (v *MonitorV2ActionRuleInput) GetFallback() *bool { return v.Fallback }
 
 // MonitorV2ActionSearchResult includes the GraphQL fields of MonitorV2ActionSearchResult requested by the fragment MonitorV2ActionSearchResult.
 type MonitorV2ActionSearchResult struct {
@@ -15410,6 +15424,7 @@ fragment MonitorV2ActionRule on MonitorV2ActionRule {
 	}
 	sendEndNotifications
 	sendRemindersInterval
+	fallback
 	definition {
 		... MonitorV2ActionDefinition
 	}
@@ -19193,6 +19208,7 @@ fragment MonitorV2ActionRule on MonitorV2ActionRule {
 	}
 	sendEndNotifications
 	sendRemindersInterval
+	fallback
 	definition {
 		... MonitorV2ActionDefinition
 	}
@@ -20995,6 +21011,7 @@ fragment MonitorV2ActionRule on MonitorV2ActionRule {
 	}
 	sendEndNotifications
 	sendRemindersInterval
+	fallback
 	definition {
 		... MonitorV2ActionDefinition
 	}
@@ -22013,6 +22030,7 @@ fragment MonitorV2ActionRule on MonitorV2ActionRule {
 	}
 	sendEndNotifications
 	sendRemindersInterval
+	fallback
 	definition {
 		... MonitorV2ActionDefinition
 	}
@@ -22337,6 +22355,7 @@ fragment MonitorV2ActionRule on MonitorV2ActionRule {
 	}
 	sendEndNotifications
 	sendRemindersInterval
+	fallback
 	definition {
 		... MonitorV2ActionDefinition
 	}
@@ -24079,6 +24098,7 @@ fragment MonitorV2ActionRule on MonitorV2ActionRule {
 	}
 	sendEndNotifications
 	sendRemindersInterval
+	fallback
 	definition {
 		... MonitorV2ActionDefinition
 	}

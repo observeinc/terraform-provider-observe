@@ -584,6 +584,10 @@ func dataSourceMonitorV2() *schema.Resource {
 							Type:     schema.TypeString,
 							Computed: true,
 						},
+						"fallback": { // Boolean
+							Type:     schema.TypeBool,
+							Computed: true,
+						},
 					},
 				},
 				Description: descriptions.Get("monitorv2", "schema", "actions", "description"),
