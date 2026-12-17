@@ -77,7 +77,7 @@ paths between two datasets.
 - `rematerialization_mode` (String) Specifies rematerialization mode when updating a dataset. Options include
 "rematerialize" (default), "skip_rematerialization", and "must_skip_rematerialization".
 "skip_rematerialization" will skip rematerialization if certain conditions are met, will rematerialize otherwise.
-"must_skip_rematerialization" will never rematerialize, update will fail if skipping rematerialization is not possible.
+"must_skip_rematerialization" will fail the update if this dataset itself would be rematerialized; updates that only rematerialize downstream datasets are allowed.
 - `storage_integration` (String) The ID of the storage integration associated with this dataset.
 - `workspace` (String, Deprecated) OID of the workspace this object is contained in.
 This field is optional and deprecated. Since each customer has exactly

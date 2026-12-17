@@ -271,8 +271,10 @@ func validateDatasetChanges(ctx context.Context, d *schema.ResourceDiff, client 
 	// Ideally in addition to erroring for "must_skip_rematerialization", we'd also emit warnings
 	// for "skip_rematerialization". But terraform doesn't let us emit warnings in CustomizeDiff.
 	rematerializationMode := getRematerializationMode(client, d)
-	if rematerializationMode == RematerializationModeMustSkipRematerialization && len(result.DematerializedDatasets) > 0 {
-		return errors.New(rematerializationErrorStr(result.DematerializedDatasets))
+	if rematerializationMode == RematerializationModeMustSkipRematerialization {
+		if dematerialized := filterDematerializedDataset(result.DematerializedDatasets, d.Id()); len(dematerialized) > 0 {
+			return errors.New(rematerializationErrorStr(dematerialized))
+		}
 	}
 
 	// We could also check result.ErrorDatasets here for any downstream errors. But there
@@ -628,11 +630,11 @@ func resourceDatasetUpdate(ctx context.Context, data *schema.ResourceData, meta 
 				Detail:   err.Error(),
 			})
 			return diags
-		} else if len(result.DematerializedDatasets) > 0 {
+		} else if dematerialized := filterDematerializedDataset(result.DematerializedDatasets, id); len(dematerialized) > 0 {
 			diags = append(diags, diag.Diagnostic{
 				Severity: diag.Error,
 				Summary:  fmt.Sprintf("failed to update dataset [id=%s]", data.Id()),
-				Detail:   rematerializationErrorStr(result.DematerializedDatasets),
+				Detail:   rematerializationErrorStr(dematerialized),
 			})
 			return diags
 		}
@@ -697,6 +699,22 @@ func diffSuppressVersion(k, old, new string, d *schema.ResourceData) bool {
 
 	// ignore version
 	return oldOID.Type == newOID.Type && oldOID.Id == newOID.Id
+}
+
+// filterDematerializedDataset returns the entries in dematerializedDatasets whose
+// dataset ID matches datasetId. Returns nil if datasetId is empty (e.g. during create)
+// or no entry matches.
+func filterDematerializedDataset(dematerializedDatasets []gql.DatasetMaterialization, datasetId string) []gql.DatasetMaterialization {
+	if datasetId == "" {
+		return nil
+	}
+	var matched []gql.DatasetMaterialization
+	for _, dm := range dematerializedDatasets {
+		if ds := dm.GetDataset(); ds != nil && ds.Id == datasetId {
+			matched = append(matched, dm)
+		}
+	}
+	return matched
 }
 
 func rematerializationErrorStr(dematerializedDatasets []gql.DatasetMaterialization) string {

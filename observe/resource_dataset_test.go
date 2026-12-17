@@ -918,7 +918,7 @@ func TestAccObserveDatasetEditForwardNoDryRun(t *testing.T) {
 	})
 }
 
-// Ensures that with rematerialization_mode = must_skip_rematerialization, if any datasets
+// Ensures that with rematerialization_mode = must_skip_rematerialization, if the current dataset
 // would be rematerialized due to the change, we fail during the plan stage.
 func TestAccObserveDatasetRematerializedDatasetsDuringPlan(t *testing.T) {
 	randomPrefix := acctest.RandomWithPrefix("tf")
@@ -963,6 +963,92 @@ func TestAccObserveDatasetRematerializedDatasetsDuringPlan(t *testing.T) {
 				}`, randomPrefix),
 				PlanOnly:    true, // we only want to test the plan stage here
 				ExpectError: regexp.MustCompile(`The following dataset\(s\) will be rematerialized`),
+			},
+		},
+	})
+}
+
+// Ensures that with rematerialization_mode = must_skip_rematerialization, updating a dataset
+// succeeds when only a downstream dataset will be rematerialized (and the current dataset will not).
+func TestAccObserveDatasetMustSkipRematerializationAllowsDownstreamRematerialization(t *testing.T) {
+	randomPrefix := acctest.RandomWithPrefix("tf")
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:  func() { testAccPreCheck(t) },
+		Providers: testAccProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(configPreamble+datastreamConfigPreamble+`
+				resource "observe_dataset" "first" {
+					workspace                    = data.observe_workspace.default.oid
+					name                         = "%[1]s-1"
+					acceleration_disabled        = true
+					acceleration_disabled_source = "view"
+
+					inputs = {
+						"test" = observe_datastream.test.dataset
+					}
+
+					stage {
+						pipeline = <<-EOF
+							make_col x: 1
+						EOF
+					}
+				}
+
+				resource "observe_dataset" "second" {
+					workspace = data.observe_workspace.default.oid
+					name      = "%[1]s-2"
+
+					inputs = {
+						"first" = observe_dataset.first.oid
+					}
+
+					stage {
+						pipeline = <<-EOF
+							make_resource primary_key(OBSERVATION_KIND)
+						EOF
+					}
+				}`, randomPrefix),
+			},
+			{
+				Config: fmt.Sprintf(configPreamble+datastreamConfigPreamble+`
+				resource "observe_dataset" "first" {
+					workspace                    = data.observe_workspace.default.oid
+					name                         = "%[1]s-1"
+					acceleration_disabled        = true
+					acceleration_disabled_source = "view"
+					rematerialization_mode       = "must_skip_rematerialization"
+
+					inputs = {
+						"test" = observe_datastream.test.dataset
+					}
+
+					stage {
+						pipeline = <<-EOF
+							make_col y: 2
+						EOF
+					}
+				}
+
+				resource "observe_dataset" "second" {
+					workspace = data.observe_workspace.default.oid
+					name      = "%[1]s-2"
+
+					inputs = {
+						"first" = observe_dataset.first.oid
+					}
+
+					stage {
+						pipeline = <<-EOF
+							make_resource primary_key(OBSERVATION_KIND)
+						EOF
+					}
+				}`, randomPrefix),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("observe_dataset.first", "rematerialization_mode", "must_skip_rematerialization"),
+					resource.TestCheckResourceAttr("observe_dataset.first", "stage.0.pipeline", "make_col y: 2\n"),
+				),
 			},
 		},
 	})
