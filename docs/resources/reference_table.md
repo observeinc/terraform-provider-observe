@@ -50,12 +50,12 @@ resource "observe_reference_table" "example" {
 - `checksum` (String) MD5 checksum of the source file.
 Can be computed using `filemd5("<source_file>")`. Required with `source_file`, and must not be set with `initial_source_file`.
 - `description` (String) Description for the reference table.
-- `initial_source_file` (String) The path to a CSV file whose rows seed the reference table when it is created. After that, Terraform does not manage the rows: rows edited in Observe, in the UI or through the API, are kept, and changes to this file are ignored. `label`, `description` and `primary_key` can still be updated. Changing `schema` or `label_field` fails the plan, because the API applies either only with an upload, which would replace the rows edited in Observe. To change them, switch to `source_file` in the same apply: the file replaces every row and the table keeps its dataset, and you can switch back to `initial_source_file` afterwards. Switching to `source_file` uploads that file on the next apply if its checksum differs from the table's. Exactly one of `source_file` and `initial_source_file` must be set.
+- `initial_source_file` (String) The path to a CSV file whose rows seed the reference table when it is created. After that, Terraform does not manage the rows: rows edited in Observe, in the UI or through the API, and rows loaded from a query are kept, and changes to this file are ignored. `label`, `description` and `primary_key` can still be updated. Changing `schema` or `label_field` fails the plan, because the API applies either only with an upload, which would replace the rows edited in Observe. To change them, switch to `source_file` in the same apply: the file replaces every row and the table keeps its dataset, and you can switch back to `initial_source_file` afterwards. Switching to `source_file` uploads that file on the next apply if its checksum differs from the table's. Exactly one of `source_file` and `initial_source_file` must be set.
 - `label_field` (String) The field that should be used for the OPAL label.
 - `object_tags` (Map of String) Object tags for organizing and categorizing workspace objects. Map keys are tag names, values are comma-separated lists. Values are parsed as CSV format for proper escaping. Leading/trailing spaces are automatically trimmed, internal spaces are preserved. Values containing commas must be quoted using CSV escaping.
 - `primary_key` (List of String) The primary key of the reference table.
 - `schema` (Block List) The schema of the reference table. Must match the columns in the source file. (see [below for nested schema](#nestedblock--schema))
-- `source_file` (String) The path to a CSV file containing the reference table data. Terraform manages the rows: when `checksum` changes, the file is uploaded and replaces every row, including rows edited in Observe. Exactly one of `source_file` and `initial_source_file` must be set.
+- `source_file` (String) The path to a CSV file containing the reference table data. Terraform manages the rows: when `checksum` changes, the file is uploaded and replaces every row, including rows edited in Observe or loaded from a query. Exactly one of `source_file` and `initial_source_file` must be set.
 
 ### Read-Only
 
@@ -72,3 +72,37 @@ Required:
 - `name` (String) The name of the column.
 - `type` (String) The type of the column. See https://docs.observeinc.com/en/latest/content/query-language-reference/OPALUserGuideTypesOperators.html for options.
 
+
+## Loading query results into a table
+
+`POST /v1/referencetable-loads` writes the result of an OPAL query into a reference table: a new one (`mode: Create`), or an existing one (`Replace`, `Append` or `Upsert`). It is in beta and requires the `reference_table_from_query` feature flag, without which it answers 403 `feature_not_enabled`.
+
+Every load sets the table's `checksum` to `""`, as a row edit in Observe does:
+
+- With `initial_source_file`, Terraform does not manage the rows, so the loaded rows are kept and the next plan is empty. Use it for every table that receives loads or row edits.
+- With `source_file`, the next plan shows a `checksum` change, and applying it uploads the file, which replaces the loaded rows.
+
+A `Replace` load with `allowSchemaChange` can change the table's columns. Leave `schema` out of the configuration of such a table: it is then read from the table. A configured `schema` fails the plan until it names the new columns.
+
+A table created by a load has no file. To manage it, import it by its id, the load's `referenceTable.id`, with a configuration that sets:
+
+- `initial_source_file` to any CSV file. Terraform uploads it only if it has to create the table again, for example after the table was deleted.
+- `label` to the table's name, and `description` and `primary_key` to the values the load request gave. Both are managed, so leaving one out removes it from the table on the next apply.
+- no `checksum` and no `schema`. Set `label_field` only if the table has one.
+
+The first plan after the import adds `initial_source_file` to the state, and applying it calls no API.
+
+```terraform
+# Bring a table created by POST /v1/referencetable-loads under Terraform.
+import {
+  to = observe_reference_table.hosts
+  id = "41000001" // the load's referenceTable.id
+}
+
+resource "observe_reference_table" "hosts" {
+  label               = "hosts"          // the load's name
+  description         = "Owners by host" // the load's description, if any
+  primary_key         = ["host"]         // the load's primaryKey, if any
+  initial_source_file = "hosts.csv"      // any CSV file: it is not uploaded
+}
+```
