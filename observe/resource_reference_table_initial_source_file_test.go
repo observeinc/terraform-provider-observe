@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
@@ -28,11 +29,13 @@ import (
 const fakeReferenceTableID = "41000001"
 
 // fakeReferenceTableAPI serves one reference table. Like Observe, it stores the
-// MD5 of each uploaded file as the checksum and clears it when rows are edited,
-// and its PATCH updates label, description and primaryKey but not labelField.
+// MD5 of each uploaded file as the checksum and clears it when rows are edited
+// or a query result is loaded, and its PATCH updates label, description and
+// primaryKey but not labelField.
 type fakeReferenceTableAPI struct {
 	mu                   sync.Mutex
 	table                rest.ReferenceTable
+	updatedAt            time.Time
 	schema               []rest.ReferenceTableSchemaInput
 	uploads              int
 	metadataPatches      int
@@ -49,6 +52,20 @@ func (f *fakeReferenceTableAPI) editRows() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.table.Checksum = ""
+	f.updatedAt = time.Now()
+}
+
+// loadQueryResult applies a Replace load (POST /v1/referencetable-loads): the
+// rows become the query result and, as for a row edit, the checksum becomes
+// "". Non-nil columns replace the table's, as allowSchemaChange does.
+func (f *fakeReferenceTableAPI) loadQueryResult(columns []rest.ReferenceTableSchemaInput) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.table.Checksum = ""
+	if columns != nil {
+		f.schema = columns
+	}
+	f.updatedAt = time.Now()
 }
 
 func (f *fakeReferenceTableAPI) counts() (uploads, metadataPatches int) {
@@ -143,6 +160,7 @@ func (f *fakeReferenceTableAPI) replaceTable(r *http.Request) error {
 	if f.table.LabelField != nil && *f.table.LabelField == "" {
 		f.table.LabelField = nil
 	}
+	f.updatedAt = time.Now()
 	f.uploads++
 	return nil
 }
@@ -169,6 +187,7 @@ func (f *fakeReferenceTableAPI) patchMetadata(r *http.Request) error {
 	if metadata.PrimaryKey != nil {
 		f.table.PrimaryKey = *metadata.PrimaryKey
 	}
+	f.updatedAt = time.Now()
 	f.metadataPatches++
 	return nil
 }
@@ -207,7 +226,10 @@ func (f *fakeReferenceTableAPI) ServeHTTP(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(f.table)
+	_ = json.NewEncoder(w).Encode(struct {
+		rest.ReferenceTable
+		UpdatedAt time.Time `json:"updatedAt"`
+	}{f.table, f.updatedAt})
 }
 
 func newFakeReferenceTableClient(t *testing.T, api *fakeReferenceTableAPI) *observeclient.Client {
