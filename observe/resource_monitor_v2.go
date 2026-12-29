@@ -2382,6 +2382,9 @@ func newMonitorV2ActionAndRelation(path string, data *schema.ResourceData) (*gql
 		// override default instantiation and force these to be private (inline) actions.
 		var inline = true
 		actInput.Inline = &inline
+		if actInput.Webhook != nil {
+			keepInlineRedact(actInput.Webhook, data)
+		}
 		result.Action = actInput
 	} else {
 		actOID, _ := oid.NewOID(data.Get(fmt.Sprintf("%soid", path)).(string))

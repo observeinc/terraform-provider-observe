@@ -54,6 +54,45 @@ func priorHeaderValue(data *schema.ResourceData, prefix string, count, position 
 	return "", false
 }
 
+// keepInlineRedact sets redact on the headers of an inline webhook that leave it
+// unset, when a header of that name was redacted in any inline webhook in prior
+// state. An inline action is saved as a new action, so the server has no stored
+// choice to keep. Actions can be reordered and change url in one update, so this
+// matches by name alone and errs towards redacting.
+func keepInlineRedact(w *gql.MonitorV2WebhookActionInput, data *schema.ResourceData) {
+	old, _ := data.GetChange("actions")
+	rules, _ := old.([]interface{})
+	for _, rule := range rules {
+		for _, header := range inlineWebhookHeaders(rule) {
+			prior, _ := header.(map[string]interface{})
+			name, _ := prior["header"].(string)
+			if redact, _ := prior["redact"].(bool); !redact {
+				continue
+			}
+			for i := range w.Headers {
+				if h := &w.Headers[i]; h.Redact == nil && strings.EqualFold(h.Header, name) {
+					h.Redact = new(true)
+				}
+			}
+		}
+	}
+}
+
+// inlineWebhookHeaders returns the headers of an action rule's inline webhook.
+func inlineWebhookHeaders(rule interface{}) []interface{} {
+	block := func(v interface{}, key string) map[string]interface{} {
+		m, _ := v.(map[string]interface{})
+		list, _ := m[key].([]interface{})
+		if len(list) == 0 {
+			return nil
+		}
+		first, _ := list[0].(map[string]interface{})
+		return first
+	}
+	headers, _ := block(block(rule, "action"), "webhook")["headers"].([]interface{})
+	return headers
+}
+
 // configuredBool returns the bool written in configuration at the flatmap-style
 // path, or nil when it is unset. data.Get cannot tell unset from false.
 func configuredBool(data *schema.ResourceData, path string) *bool {

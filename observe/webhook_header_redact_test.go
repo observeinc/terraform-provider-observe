@@ -1,7 +1,9 @@
 package observe
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/hashicorp/go-cty/cty"
@@ -121,6 +123,116 @@ func TestKeepMaskedWebhookHeadersInline(t *testing.T) {
 		keepMaskedWebhookHeaders(w, data, prefix)
 		if got := w.Headers[0].Value; got != want {
 			t.Errorf("%s: value = %q, want %q", prefix, got, want)
+		}
+	}
+}
+
+// updateData returns the data of an update from the old config to the new one.
+func updateData(t *testing.T, res *schema.Resource, old, updated map[string]interface{}) *schema.ResourceData {
+	t.Helper()
+	prior := schema.TestResourceDataRaw(t, res.Schema, old)
+	prior.SetId("1")
+	sm := schema.InternalMap(res.Schema)
+	diff, err := sm.Diff(context.Background(), prior.State(), terraform.NewResourceConfigRaw(updated), nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := sm.Data(prior.State(), diff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func inlineRule(url string, redact interface{}, header string) interface{} {
+	h := map[string]interface{}{"header": header, "value": "Bearer t"}
+	if redact != nil {
+		h["redact"] = redact
+	}
+	return map[string]interface{}{"action": []interface{}{map[string]interface{}{
+		"type": "webhook",
+		"webhook": []interface{}{map[string]interface{}{
+			"url": url, "method": "post", "body": "{}", "headers": []interface{}{h},
+		}},
+	}}}
+}
+
+// An inline action is recreated on update, so an unset redact must carry over.
+func TestInlineWebhookKeepsRedactOnUpdate(t *testing.T) {
+	const a, b = "https://example.com/a", "https://example.com/b"
+	cases := map[string]struct {
+		old, updated []interface{}
+		want         []string
+	}{
+		"unchanged": {
+			[]interface{}{inlineRule(a, true, "Authorization")},
+			[]interface{}{inlineRule(a, nil, "authorization")},
+			[]string{"true"},
+		},
+		"reordered": {
+			[]interface{}{inlineRule(a, true, "Authorization"), inlineRule(b, nil, "Authorization")},
+			[]interface{}{inlineRule(b, nil, "Authorization"), inlineRule(a, nil, "Authorization")},
+			[]string{"true", "true"},
+		},
+		"new url": {
+			[]interface{}{inlineRule(a, true, "Authorization")},
+			[]interface{}{inlineRule(b, nil, "Authorization")},
+			[]string{"true"},
+		},
+		"another header": {
+			[]interface{}{inlineRule(a, true, "Authorization")},
+			[]interface{}{inlineRule(a, nil, "X-Other")},
+			[]string{"<nil>"},
+		},
+		"never redacted": {
+			[]interface{}{inlineRule(a, nil, "Authorization")},
+			[]interface{}{inlineRule(a, nil, "Authorization")},
+			[]string{"<nil>"},
+		},
+	}
+	resources := map[string]struct {
+		res     *schema.Resource
+		redacts func(*testing.T, *schema.ResourceData) []*bool
+	}{
+		"monitor_v2": {resourceMonitorV2(), func(t *testing.T, data *schema.ResourceData) (got []*bool) {
+			rules, diags := newMonitorV2ActionAndRelationInputs(data)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			for _, r := range rules {
+				got = append(got, r.Action.Webhook.Headers[0].Redact)
+			}
+			return got
+		}},
+		"composite_monitor": {resourceCompositeMonitor(), func(t *testing.T, data *schema.ResourceData) (got []*bool) {
+			rules, diags := newCompositeMonitorActionRuleInputs(data)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			for _, r := range rules {
+				got = append(got, r.InlineAction.Webhook.Headers[0].Redact)
+			}
+			return got
+		}},
+	}
+	for resourceName, resource := range resources {
+		for name, tt := range cases {
+			t.Run(resourceName+"/"+name, func(t *testing.T) {
+				data := updateData(t, resource.res,
+					map[string]interface{}{"actions": tt.old},
+					map[string]interface{}{"name": "renamed", "actions": tt.updated})
+				var got []string
+				for _, redact := range resource.redacts(t, data) {
+					if redact == nil {
+						got = append(got, "<nil>")
+					} else {
+						got = append(got, fmt.Sprint(*redact))
+					}
+				}
+				if !slices.Equal(got, tt.want) {
+					t.Errorf("redact = %v, want %v", got, tt.want)
+				}
+			})
 		}
 	}
 }
