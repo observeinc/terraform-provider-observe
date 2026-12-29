@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/hashicorp/go-cty/cty"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	observeclient "github.com/observeinc/terraform-provider-observe/client"
@@ -519,5 +521,72 @@ func TestMonitorV2CreateWarnsOnInlineReadFailure(t *testing.T) {
 	diags := res.CreateContext(context.Background(), data, client)
 	if diags.HasError() || len(diags) == 0 || data.Id() != "5" {
 		t.Errorf("diags = %v, id = %q, want a warning and the new id", diags, data.Id())
+	}
+}
+
+// The API never returns a redacted value, so the plan after an import shows a
+// diff. One apply sends the configured value, and the plan is then empty.
+func TestMonitorV2ActionImportRedactedHeader(t *testing.T) {
+	client, requests := gqlServer(t, func(operation string) string {
+		if operation == "deleteMonitorV2Action" {
+			return `{"data":{"resultStatus":{"success":true}}}`
+		}
+		return `{"data":{"monitorV2Action":{"id":"2","workspaceId":"1","name":"a","type":"Webhook",
+			"createdBy":"3","createdDate":"2026-01-01T00:00:00Z","webhook":{
+			"url":"https://example.com/hook","method":"Post","body":"{}",
+			"headers":[{"header":"Authorization","value":"***REDACTED***","redact":true}]}}}}`
+	})
+	provider := Provider()
+	provider.ConfigureContextFunc = func(context.Context, *schema.ResourceData) (interface{}, diag.Diagnostics) {
+		return client, nil
+	}
+	config := `
+provider "observe" {
+  customer  = "1"
+  domain    = "example.com"
+  api_token = "x"
+}
+resource "observe_monitor_v2_action" "a" {
+  workspace = "o:::workspace:1"
+  name      = "a"
+  type      = "webhook"
+  webhook {
+    url    = "https://example.com/hook"
+    method = "post"
+    body   = "{}"
+    headers {
+      header = "Authorization"
+      value  = "Bearer t"
+      redact = true
+    }
+  }
+}`
+	resource.UnitTest(t, resource.TestCase{
+		ProviderFactories: map[string]func() (*schema.Provider, error){
+			"observe": func() (*schema.Provider, error) { return provider, nil },
+		},
+		Steps: []resource.TestStep{
+			{
+				Config:             config,
+				ResourceName:       "observe_monitor_v2_action.a",
+				ImportState:        true,
+				ImportStateId:      "2",
+				ImportStatePersist: true,
+				ImportStateCheck: func(states []*terraform.InstanceState) error {
+					if got := states[0].Attributes["webhook.0.headers.0.value"]; got != redactedValue {
+						return fmt.Errorf("imported value = %q, want the mask", got)
+					}
+					return nil
+				},
+			},
+			{Config: config, PlanOnly: true, ExpectNonEmptyPlan: true},
+			// The test framework fails the step if a plan after the apply is not empty.
+			{Config: config},
+		},
+	})
+	if !slices.ContainsFunc(*requests, func(r string) bool {
+		return strings.Contains(r, "updateMonitorV2Action") && strings.Contains(r, `"value":"Bearer t"`)
+	}) {
+		t.Errorf("the configured value was not sent: %v", *requests)
 	}
 }
