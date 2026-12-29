@@ -2,10 +2,13 @@ package observe
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/go-cty/cty"
@@ -13,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	observeclient "github.com/observeinc/terraform-provider-observe/client"
 	gql "github.com/observeinc/terraform-provider-observe/client/meta"
+	"github.com/observeinc/terraform-provider-observe/client/rest"
 )
 
 // actionDataWithHeaderRedact returns action data whose raw config holds one
@@ -133,22 +137,15 @@ func TestKeepMaskedWebhookHeadersByPosition(t *testing.T) {
 // an error when fail is set.
 func inlineActionServer(t *testing.T, fail bool) *observeclient.Client {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+	client, _ := gqlServer(t, func(string) string {
 		if fail {
-			_, _ = w.Write([]byte(`{"data":null,"errors":[{"message":"unavailable"}]}`))
-			return
+			return gqlUnavailable
 		}
-		_, _ = w.Write([]byte(`{"data":{"monitorV2Action":{"id":"2","type":"Webhook","webhook":{
+		return `{"data":{"monitorV2Action":{"id":"2","type":"Webhook","webhook":{
 			"url":"https://example.com/hook","method":"Post","body":"{}",
-			"headers":[{"header":"Authorization","value":"***REDACTED***","redact":true}]}}}}`))
-	}))
-	t.Cleanup(server.Close)
-	m, err := gql.New(server.URL, server.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &observeclient.Client{Config: &observeclient.Config{}, Meta: m}
+			"headers":[{"header":"Authorization","value":"***REDACTED***","redact":true}]}}}}`
+	})
+	return client
 }
 
 func TestMonitorV2ReadInlineAction(t *testing.T) {
@@ -178,36 +175,145 @@ func TestMonitorV2ReadInlineAction(t *testing.T) {
 	}
 }
 
+// gqlServer answers each GraphQL operation with respond and records the
+// requests.
+func gqlServer(t *testing.T, respond func(operation string) string) (*observeclient.Client, *[]string) {
+	t.Helper()
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		var req struct {
+			OperationName string `json:"operationName"`
+		}
+		_ = json.Unmarshal(body, &req)
+		w.Header().Set("Content-Type", "application/json")
+		response := respond(req.OperationName)
+		if response == gqlUnavailable {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		_, _ = w.Write([]byte(response))
+	}))
+	t.Cleanup(server.Close)
+	m, err := gql.New(server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &observeclient.Client{Config: &observeclient.Config{}, Meta: m, Rest: rest.New(server.URL, server.Client())}, &requests
+}
+
+const gqlUnavailable = `{"data":null,"errors":[{"message":"unavailable"}]}`
+
 // A failed update must not leave the unsaved header value in state.
-func TestMonitorV2ActionFailedUpdateKeepsState(t *testing.T) {
-	config := func(value string) map[string]interface{} {
-		return map[string]interface{}{"name": "a", "type": "webhook",
-			"webhook": []interface{}{priorWebhook("https://example.com/hook", "Authorization", value)}}
+func TestFailedUpdateKeepsState(t *testing.T) {
+	const url = "https://example.com/hook"
+	rule := func(value string) interface{} {
+		r := inlineRule(url, true, "Authorization")
+		action := r.(map[string]interface{})["action"].([]interface{})[0].(map[string]interface{})
+		webhook := action["webhook"].([]interface{})[0].(map[string]interface{})
+		webhook["headers"].([]interface{})[0].(map[string]interface{})["value"] = value
+		return r
 	}
-	res := resourceMonitorV2Action()
-	data := updateData(t, res, config("old"), config("new"))
-	if diags := res.UpdateContext(context.Background(), data, inlineActionServer(t, true)); !diags.HasError() {
-		t.Fatal("want an error")
+	monitor := func(value string) map[string]interface{} {
+		return map[string]interface{}{"workspace": "o:::workspace:1", "name": "a", "actions": []interface{}{rule(value)}}
 	}
-	if got := data.State().Attributes["webhook.0.headers.0.value"]; got != "old" {
-		t.Errorf("value in state = %q, want old", got)
+	for name, tt := range map[string]struct {
+		res    *schema.Resource
+		config func(string) map[string]interface{}
+		path   string
+	}{
+		"monitor_v2_action": {resourceMonitorV2Action(), func(value string) map[string]interface{} {
+			return map[string]interface{}{"name": "a", "type": "webhook",
+				"webhook": []interface{}{priorWebhook(url, "Authorization", value)}}
+		}, "webhook.0.headers.0.value"},
+		"monitor_v2": {resourceMonitorV2(), func(value string) map[string]interface{} {
+			config := monitor(value)
+			config["rule_kind"] = "count"
+			config["inputs"] = map[string]interface{}{"test": "o:::dataset:1"}
+			config["stage"] = []interface{}{map[string]interface{}{"pipeline": "filter true"}}
+			return config
+		}, "actions.0.action.0.webhook.0.headers.0.value"},
+		"composite_monitor": {resourceCompositeMonitor(), monitor, "actions.0.action.0.webhook.0.headers.0.value"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, requests := gqlServer(t, func(operation string) string {
+				if operation == "listWorkspaces" {
+					return `{"data":{"workspaces":[{"id":"1","label":"d"}]}}`
+				}
+				return gqlUnavailable
+			})
+			data := updateData(t, tt.res, tt.config("old"), tt.config("new"))
+			diags := tt.res.UpdateContext(context.Background(), data, client)
+			if !diags.HasError() {
+				t.Fatal("want an error")
+			}
+			if !slices.ContainsFunc(*requests, func(r string) bool { return strings.Contains(r, `"new"`) }) {
+				t.Fatalf("the write was not attempted: %v", *requests)
+			}
+			if got := data.State().Attributes[tt.path]; got != "old" {
+				t.Errorf("value in state = %q, want old", got)
+			}
+		})
 	}
 }
 
 // A shared action recreated after it was deleted keeps redact.
-func TestKeepSharedRedact(t *testing.T) {
-	config := func(name string, redact bool) map[string]interface{} {
+func TestMonitorV2ActionRecreateKeepsRedact(t *testing.T) {
+	config := func(name string, redact interface{}) map[string]interface{} {
 		webhook := priorWebhook("https://example.com/hook", "Authorization", "t")
-		if redact {
-			webhook["headers"].([]interface{})[0].(map[string]interface{})["redact"] = true
+		if redact != nil {
+			webhook["headers"].([]interface{})[0].(map[string]interface{})["redact"] = redact
 		}
-		return map[string]interface{}{"name": name, "type": "webhook", "webhook": []interface{}{webhook}}
+		return map[string]interface{}{"workspace": "o:::workspace:1", "name": name, "type": "webhook",
+			"webhook": []interface{}{webhook}}
 	}
-	data := updateData(t, resourceMonitorV2Action(), config("a", true), config("b", false))
-	w := &gql.MonitorV2WebhookActionInput{Headers: []gql.MonitorV2WebhookHeaderInput{{Header: "authorization"}}}
-	keepSharedRedact(w, data)
-	if r := w.Headers[0].Redact; r == nil || !*r {
-		t.Errorf("redact = %v, want true", r)
+	res := resourceMonitorV2Action()
+	data := updateData(t, res, config("a", true), config("b", nil))
+	client, requests := gqlServer(t, func(operation string) string {
+		switch operation {
+		case "listWorkspaces":
+			return `{"data":{"workspaces":[{"id":"1","label":"d"}]}}`
+		case "updateMonitorV2Action":
+			return `{"data":null,"errors":[{"message":"gone","extensions":{"code":"NOT_FOUND"}}]}`
+		default:
+			return `{"data":{"monitorV2Action":{"id":"9","name":"b","type":"Webhook"}}}`
+		}
+	})
+	if diags := res.UpdateContext(context.Background(), data, client); diags.HasError() {
+		t.Fatal(diags)
+	}
+	if !slices.ContainsFunc(*requests, func(r string) bool {
+		return strings.Contains(r, "createMonitorV2Action") && strings.Contains(r, `"redact":true`)
+	}) {
+		t.Fatalf("create request: %v", *requests)
+	}
+	if got := data.State().Attributes["name"]; got != "b" || data.Id() != "9" {
+		t.Errorf("state: name = %q, id = %q", got, data.Id())
+	}
+}
+
+func TestMonitorV2ReadDeletedInlineAction(t *testing.T) {
+	inline := true
+	rules := []gql.MonitorV2ActionRule{{ActionID: "2"}}
+	rules[0].Definition.Inline = &inline
+	data := schema.TestResourceDataRaw(t, resourceMonitorV2().Schema, map[string]interface{}{
+		"actions": []interface{}{inlineRule("https://example.com/hook", true, "Authorization")},
+	})
+	client, _ := gqlServer(t, func(string) string {
+		return `{"data":null,"errors":[{"message":"gone","extensions":{"code":"NOT_FOUND"}}]}`
+	})
+	got, err := monitorV2FlattenActionRules(context.Background(), client, data, rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := data.Set("actions", got); err != nil {
+		t.Fatal(err)
+	}
+	if url := data.Get("actions.0.action.0.webhook.0.url"); url != "" {
+		t.Errorf("url = %q, want blank", url)
+	}
+	if redact := data.Get("actions.0.action.0.webhook.0.headers.0.redact"); redact != true {
+		t.Errorf("redact = %v, want true", redact)
 	}
 }
 
@@ -224,8 +330,8 @@ func rawRedact(redact bool) cty.Value {
 // An explicit redact = false wins over prior state on an inline action.
 func TestInlineWebhookExplicitFalseWins(t *testing.T) {
 	const url = "https://example.com/a"
-	resources := map[string]*schema.Resource{"monitor_v2": resourceMonitorV2(), "composite_monitor": resourceCompositeMonitor()}
-	for name, res := range resources {
+	for name, resource := range inlineResources() {
+		res := resource.res
 		t.Run(name, func(t *testing.T) {
 			prior := schema.TestResourceDataRaw(t, res.Schema, map[string]interface{}{
 				"actions": []interface{}{inlineRule(url, true, "Authorization")},
@@ -243,11 +349,7 @@ func TestInlineWebhookExplicitFalseWins(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rules, diags := newMonitorV2ActionAndRelationInputs(data)
-			if diags.HasError() {
-				t.Fatal(diags)
-			}
-			if r := rules[0].Action.Webhook.Headers[0].Redact; r == nil || *r {
+			if r := resource.redacts(t, data)[0]; r == nil || *r {
 				t.Errorf("redact = %v, want false", r)
 			}
 		})
@@ -306,6 +408,39 @@ func inlineRule(url string, redact interface{}, header string) interface{} {
 	}}}
 }
 
+// inlineResource is a resource with inline actions and the redact of the first
+// header of each action in its save request.
+type inlineResource struct {
+	res     *schema.Resource
+	redacts func(*testing.T, *schema.ResourceData) []*bool
+}
+
+func inlineResources() map[string]inlineResource {
+	return map[string]inlineResource{
+
+		"monitor_v2": {resourceMonitorV2(), func(t *testing.T, data *schema.ResourceData) (got []*bool) {
+			rules, diags := newMonitorV2ActionAndRelationInputs(data)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			for _, r := range rules {
+				got = append(got, r.Action.Webhook.Headers[0].Redact)
+			}
+			return got
+		}},
+		"composite_monitor": {resourceCompositeMonitor(), func(t *testing.T, data *schema.ResourceData) (got []*bool) {
+			rules, diags := newCompositeMonitorActionRuleInputs(data)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			for _, r := range rules {
+				got = append(got, r.InlineAction.Webhook.Headers[0].Redact)
+			}
+			return got
+		}},
+	}
+}
+
 // An inline action is recreated on update, so an unset redact must carry over.
 func TestInlineWebhookKeepsRedactOnUpdate(t *testing.T) {
 	const a, b = "https://example.com/a", "https://example.com/b"
@@ -328,10 +463,11 @@ func TestInlineWebhookKeepsRedactOnUpdate(t *testing.T) {
 			[]interface{}{inlineRule(b, nil, "Authorization")},
 			[]string{"true"},
 		},
-		"another header": {
+		// The plan carries redact over by position, so no less may be sent.
+		"renamed header": {
 			[]interface{}{inlineRule(a, true, "Authorization")},
-			[]interface{}{inlineRule(a, nil, "X-Other")},
-			[]string{"<nil>"},
+			[]interface{}{inlineRule(a, nil, "X-Api-Key")},
+			[]string{"true"},
 		},
 		"never redacted": {
 			[]interface{}{inlineRule(a, nil, "Authorization")},
@@ -339,32 +475,7 @@ func TestInlineWebhookKeepsRedactOnUpdate(t *testing.T) {
 			[]string{"<nil>"},
 		},
 	}
-	resources := map[string]struct {
-		res     *schema.Resource
-		redacts func(*testing.T, *schema.ResourceData) []*bool
-	}{
-		"monitor_v2": {resourceMonitorV2(), func(t *testing.T, data *schema.ResourceData) (got []*bool) {
-			rules, diags := newMonitorV2ActionAndRelationInputs(data)
-			if diags.HasError() {
-				t.Fatal(diags)
-			}
-			for _, r := range rules {
-				got = append(got, r.Action.Webhook.Headers[0].Redact)
-			}
-			return got
-		}},
-		"composite_monitor": {resourceCompositeMonitor(), func(t *testing.T, data *schema.ResourceData) (got []*bool) {
-			rules, diags := newCompositeMonitorActionRuleInputs(data)
-			if diags.HasError() {
-				t.Fatal(diags)
-			}
-			for _, r := range rules {
-				got = append(got, r.InlineAction.Webhook.Headers[0].Redact)
-			}
-			return got
-		}},
-	}
-	for resourceName, resource := range resources {
+	for resourceName, resource := range inlineResources() {
 		for name, tt := range cases {
 			t.Run(resourceName+"/"+name, func(t *testing.T) {
 				data := updateData(t, resource.res,
@@ -383,5 +494,30 @@ func TestInlineWebhookKeepsRedactOnUpdate(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An error after the save would taint the new monitor for replacement.
+func TestMonitorV2CreateWarnsOnInlineReadFailure(t *testing.T) {
+	client, _ := gqlServer(t, func(operation string) string {
+		switch operation {
+		case "listWorkspaces":
+			return `{"data":{"workspaces":[{"id":"1","label":"d"}]}}`
+		case "getMonitorV2Action":
+			return gqlUnavailable
+		default:
+			return `{"data":{"monitorV2":{"id":"5","workspaceId":"1","name":"a","ruleKind":"Count",
+				"definition":{"lookbackTime":"600000000000"},"actionRules":[{"actionID":"2","definition":{"inline":true}}]}}}`
+		}
+	})
+	res := resourceMonitorV2()
+	data := schema.TestResourceDataRaw(t, res.Schema, map[string]interface{}{
+		"name": "a", "rule_kind": "count",
+		"inputs": map[string]interface{}{"test": "o:::dataset:1"},
+		"stage":  []interface{}{map[string]interface{}{"pipeline": "filter true"}},
+	})
+	diags := res.CreateContext(context.Background(), data, client)
+	if diags.HasError() || len(diags) == 0 || data.Id() != "5" {
+		t.Errorf("diags = %v, id = %q, want a warning and the new id", diags, data.Id())
 	}
 }

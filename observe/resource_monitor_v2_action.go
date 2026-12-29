@@ -166,10 +166,6 @@ func resourceMonitorV2ActionCreate(ctx context.Context, data *schema.ResourceDat
 	if diags.HasError() {
 		return diags
 	}
-	// Update falls back to create when the action was deleted, so keep its choice.
-	if actInput.Webhook != nil {
-		keepSharedRedact(actInput.Webhook, data)
-	}
 
 	wsid, err := client.ResolveWorkspaceID(ctx, maybeString(data.GetOk("workspace")))
 	if err != nil {
@@ -466,8 +462,13 @@ func newMonitorV2WebhookHeaderInput(data *schema.ResourceData, path string) (hea
 	header = &gql.MonitorV2WebhookHeaderInput{
 		Header: headerStr,
 		Value:  valueStr,
-		// Unset is omitted, so the server keeps its stored choice.
 		Redact: configuredBool(data, path+"redact"),
+	}
+	// When unset, never send less than the plan shows: it carries redact over by
+	// position, also onto a renamed header. Otherwise omit it, so the server
+	// keeps its stored choice.
+	if planned, _ := data.Get(path + "redact").(bool); header.Redact == nil && planned {
+		header.Redact = &planned
 	}
 
 	return header, diags

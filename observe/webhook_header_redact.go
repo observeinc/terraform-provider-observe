@@ -65,28 +65,16 @@ func keepInlineRedact(w *gql.MonitorV2WebhookActionInput, data *schema.ResourceD
 	for _, rule := range rules {
 		webhook := firstBlock(firstBlock(rule, "action"), "webhook")
 		headers, _ := webhook["headers"].([]interface{})
-		keepPriorRedact(w, headers)
-	}
-}
-
-// keepSharedRedact is keepInlineRedact for a shared action being recreated.
-func keepSharedRedact(w *gql.MonitorV2WebhookActionInput, data *schema.ResourceData) {
-	old, _ := data.GetChange("webhook")
-	webhook := firstBlock(map[string]interface{}{"webhook": old}, "webhook")
-	headers, _ := webhook["headers"].([]interface{})
-	keepPriorRedact(w, headers)
-}
-
-func keepPriorRedact(w *gql.MonitorV2WebhookActionInput, priorHeaders []interface{}) {
-	for _, header := range priorHeaders {
-		prior, _ := header.(map[string]interface{})
-		name, _ := prior["header"].(string)
-		if redact, _ := prior["redact"].(bool); !redact {
-			continue
-		}
-		for i := range w.Headers {
-			if h := &w.Headers[i]; h.Redact == nil && strings.EqualFold(h.Header, name) {
-				h.Redact = new(true)
+		for _, header := range headers {
+			prior, _ := header.(map[string]interface{})
+			name, _ := prior["header"].(string)
+			if redact, _ := prior["redact"].(bool); !redact {
+				continue
+			}
+			for i := range w.Headers {
+				if h := &w.Headers[i]; h.Redact == nil && strings.EqualFold(h.Header, name) {
+					h.Redact = new(true)
+				}
 			}
 		}
 	}

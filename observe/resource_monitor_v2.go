@@ -2,6 +2,7 @@ package observe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -955,7 +956,14 @@ func resourceMonitorV2Create(ctx context.Context, data *schema.ResourceData, met
 	}
 
 	data.SetId(result.Id)
-	return append(diags, resourceMonitorV2Read(ctx, data, meta)...)
+	for _, d := range resourceMonitorV2Read(ctx, data, meta) {
+		// The monitor is saved. An error here would taint it for replacement.
+		if strings.HasPrefix(d.Summary, errReadInlineAction.Error()) {
+			d.Severity = diag.Warning
+		}
+		diags = append(diags, d)
+	}
+	return diags
 }
 
 func resourceMonitorV2Update(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
@@ -1241,6 +1249,21 @@ func monitorV2FlattenRule(gqlRule gql.MonitorV2Rule) interface{} {
 	return rule
 }
 
+var errReadInlineAction = errors.New("failed to read inline action")
+
+// keepDeletedWebhook keeps the prior webhook of an inline action that no longer
+// exists, with a blank url so that the plan shows drift. Its headers still record
+// which of them were redacted.
+func keepDeletedWebhook(actMap map[string]any, data *schema.ResourceData, rulePath string) {
+	webhook := firstBlock(firstBlock(data.Get(rulePath), "action"), "webhook")
+	if webhook == nil {
+		return
+	}
+	webhook["url"] = ""
+	actMap["type"] = "webhook"
+	actMap["webhook"] = []any{webhook}
+}
+
 func monitorV2FlattenActionRules(ctx context.Context, client *observe.Client, data *schema.ResourceData, gqlActionRules []gql.MonitorV2ActionRule) ([]interface{}, error) {
 	var actionRules []interface{}
 	for i, gqlActionRule := range gqlActionRules {
@@ -1269,22 +1292,25 @@ func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, dat
 		// This is an inline/private action. We don't (yet?) get everything we want to populate in the
 		// response so we have to do a read to get this.
 		action, err := client.GetMonitorV2Action(ctx, oid.MonitorV2ActionOid(gqlActionRule.ActionID).String())
-		if err != nil {
+		switch {
+		case gql.HasErrorCode(err, "NOT_FOUND"):
+			keepDeletedWebhook(actMap, data, strings.TrimSuffix(webhookPrefix, ".action.0.webhook.0."))
+		case err != nil:
 			// State is the record of which headers are redacted, so do not drop it.
-			return nil, fmt.Errorf("failed to read inline action %s: %w", gqlActionRule.ActionID, err)
-		}
+			return nil, fmt.Errorf("%w %s: %w", errReadInlineAction, gqlActionRule.ActionID, err)
+		default:
+			actMap["type"] = toSnake(string(action.GetType()))
 
-		actMap["type"] = toSnake(string(action.GetType()))
-
-		if action.Email != nil {
-			actMap["email"] = monitorV2FlattenEmailAction(*action.Email)
-		}
-		if action.Webhook != nil {
-			keepMaskedWebhookHeaders(action.Webhook, data, webhookPrefix)
-			actMap["webhook"] = monitorV2FlattenWebhookAction(*action.Webhook)
-		}
-		if action.Description != nil {
-			actMap["description"] = *action.Description
+			if action.Email != nil {
+				actMap["email"] = monitorV2FlattenEmailAction(*action.Email)
+			}
+			if action.Webhook != nil {
+				keepMaskedWebhookHeaders(action.Webhook, data, webhookPrefix)
+				actMap["webhook"] = monitorV2FlattenWebhookAction(*action.Webhook)
+			}
+			if action.Description != nil {
+				actMap["description"] = *action.Description
+			}
 		}
 	}
 
