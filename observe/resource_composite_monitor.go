@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
@@ -145,6 +146,10 @@ func resourceCompositeMonitorRead(ctx context.Context, data *schema.ResourceData
 
 func resourceCompositeMonitorUpdate(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
 	client := meta.(*observe.Client)
+	// A failed write must keep the prior state: a read restores masked header
+	// values from state, so an unsaved value there would hide the failure.
+	data.Partial(true)
+
 	req, diags := newCompositeMonitorUpdateRequest(data)
 	if diags.HasError() {
 		return diags
@@ -154,6 +159,7 @@ func resourceCompositeMonitorUpdate(ctx context.Context, data *schema.ResourceDa
 	if err != nil {
 		return compositeMonitorErrorDiag("failed to update composite monitor", err)
 	}
+	data.Partial(false)
 	diags = append(diags, compositeMonitorWarningDiags(result.Warnings)...)
 	return append(diags, resourceCompositeMonitorRead(ctx, data, meta)...)
 }
@@ -518,7 +524,11 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule) (map[string]int
 		if w := record.Webhook; w != nil {
 			headers := make([]interface{}, 0, len(w.Headers))
 			for _, h := range w.Headers {
-				headers = append(headers, map[string]interface{}{"header": h.Header, "value": h.Value})
+				header := map[string]interface{}{"header": h.Header, "value": h.Value}
+				if h.Redact != nil {
+					header["redact"] = *h.Redact
+				}
+				headers = append(headers, header)
 			}
 			webhook := map[string]interface{}{
 				"url":     derefString(w.Url),
@@ -561,24 +571,25 @@ const redactedValue = "***REDACTED***"
 
 // keepRedactedWebhookValues restores each redacted url and header value of w
 // from the webhook at actionIndex in state, if that one has the same method and
-// body, and for a header, the same name at the same position.
+// body. Headers match by name, as in keepMaskedWebhookHeaders.
 func keepRedactedWebhookValues(w *rest.MonitorActionWebhook, data *schema.ResourceData, actionIndex int) {
 	prefix := fmt.Sprintf("actions.%d.action.0.webhook.0.", actionIndex)
 	stateMethod, _ := data.Get(prefix + "method").(string)
 	stateBody, _ := data.Get(prefix + "body").(string)
-	if stateMethod != toSnake(derefString(w.Method)) || stateBody != derefString(w.Body) {
+	if !strings.EqualFold(stateMethod, toSnake(derefString(w.Method))) || stateBody != derefString(w.Body) {
 		return
 	}
 	if stateURL, _ := data.Get(prefix + "url").(string); derefString(w.Url) == redactedValue && stateURL != "" {
 		w.Url = &stateURL
 	}
+	count, _ := data.Get(prefix + "headers.#").(int)
 	for i := range w.Headers {
 		h := &w.Headers[i]
-		headerPrefix := fmt.Sprintf("%sheaders.%d.", prefix, i)
-		stateName, _ := data.Get(headerPrefix + "header").(string)
-		stateValue, _ := data.Get(headerPrefix + "value").(string)
-		if h.Value == redactedValue && stateName == h.Header && stateValue != "" {
-			h.Value = stateValue
+		if h.Value != redactedValue {
+			continue
+		}
+		if value, ok := priorHeaderValue(data, prefix, count, i, h.Header); ok {
+			h.Value = value
 		}
 	}
 }

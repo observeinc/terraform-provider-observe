@@ -7203,6 +7203,12 @@ type MonitorV2WebhookHeader struct {
 	//
 	// Reads back as "***REDACTED***" when redact is true.
 	Value string `json:"value"`
+	// Alpha: this field may change or be removed without notice.
+	//
+	// Whether value reads back masked. Null means the header predates redact: an
+	// action saved before the field existed, or by a client that does not send it.
+	// Null is treated as false, so those actions keep their existing behavior.
+	Redact *bool `json:"redact"`
 }
 
 // GetHeader returns MonitorV2WebhookHeader.Header, and is useful for accessing the field via an interface.
@@ -7210,6 +7216,9 @@ func (v *MonitorV2WebhookHeader) GetHeader() string { return v.Header }
 
 // GetValue returns MonitorV2WebhookHeader.Value, and is useful for accessing the field via an interface.
 func (v *MonitorV2WebhookHeader) GetValue() string { return v.Value }
+
+// GetRedact returns MonitorV2WebhookHeader.Redact, and is useful for accessing the field via an interface.
+func (v *MonitorV2WebhookHeader) GetRedact() *bool { return v.Redact }
 
 type MonitorV2WebhookHeaderInput struct {
 	Header string `json:"header"`
@@ -15622,6 +15631,7 @@ fragment MonitorV2LinkColumnMeta on MonitorV2LinkColumnMeta {
 fragment MonitorV2WebhookHeader on MonitorV2WebhookHeader {
 	header
 	value
+	redact
 }
 fragment PrimitiveValue on PrimitiveValue {
 	bool
@@ -15705,6 +15715,7 @@ fragment MonitorV2WebhookAction on MonitorV2WebhookAction {
 fragment MonitorV2WebhookHeader on MonitorV2WebhookHeader {
 	header
 	value
+	redact
 }
 `
 
@@ -19405,6 +19416,7 @@ fragment MonitorV2LinkColumnMeta on MonitorV2LinkColumnMeta {
 fragment MonitorV2WebhookHeader on MonitorV2WebhookHeader {
 	header
 	value
+	redact
 }
 fragment PrimitiveValue on PrimitiveValue {
 	bool
@@ -19485,6 +19497,7 @@ fragment MonitorV2WebhookAction on MonitorV2WebhookAction {
 fragment MonitorV2WebhookHeader on MonitorV2WebhookHeader {
 	header
 	value
+	redact
 }
 `
 
@@ -21207,6 +21220,7 @@ fragment MonitorV2LinkColumnMeta on MonitorV2LinkColumnMeta {
 fragment MonitorV2WebhookHeader on MonitorV2WebhookHeader {
 	header
 	value
+	redact
 }
 fragment PrimitiveValue on PrimitiveValue {
 	bool
@@ -22225,6 +22239,7 @@ fragment MonitorV2LinkColumnMeta on MonitorV2LinkColumnMeta {
 fragment MonitorV2WebhookHeader on MonitorV2WebhookHeader {
 	header
 	value
+	redact
 }
 fragment PrimitiveValue on PrimitiveValue {
 	bool
@@ -22549,6 +22564,7 @@ fragment MonitorV2LinkColumnMeta on MonitorV2LinkColumnMeta {
 fragment MonitorV2WebhookHeader on MonitorV2WebhookHeader {
 	header
 	value
+	redact
 }
 fragment PrimitiveValue on PrimitiveValue {
 	bool
@@ -22767,6 +22783,7 @@ fragment MonitorV2WebhookAction on MonitorV2WebhookAction {
 fragment MonitorV2WebhookHeader on MonitorV2WebhookHeader {
 	header
 	value
+	redact
 }
 `
 
@@ -24291,6 +24308,7 @@ fragment MonitorV2LinkColumnMeta on MonitorV2LinkColumnMeta {
 fragment MonitorV2WebhookHeader on MonitorV2WebhookHeader {
 	header
 	value
+	redact
 }
 fragment PrimitiveValue on PrimitiveValue {
 	bool
@@ -24374,6 +24392,7 @@ fragment MonitorV2WebhookAction on MonitorV2WebhookAction {
 fragment MonitorV2WebhookHeader on MonitorV2WebhookHeader {
 	header
 	value
+	redact
 }
 `
 

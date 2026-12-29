@@ -2,6 +2,7 @@ package observe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -955,11 +956,22 @@ func resourceMonitorV2Create(ctx context.Context, data *schema.ResourceData, met
 	}
 
 	data.SetId(result.Id)
-	return append(diags, resourceMonitorV2Read(ctx, data, meta)...)
+	for _, d := range resourceMonitorV2Read(ctx, data, meta) {
+		// The monitor is saved. An error here would taint it for replacement.
+		if strings.HasPrefix(d.Summary, errReadInlineAction.Error()) {
+			d.Severity = diag.Warning
+		}
+		diags = append(diags, d)
+	}
+	return diags
 }
 
 func resourceMonitorV2Update(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
 	client := meta.(*observe.Client)
+
+	// A failed write must keep the prior state: a read restores masked header
+	// values from state, so an unsaved value there would hide the failure.
+	data.Partial(true)
 
 	input, diags := newMonitorV2Input(data, clientDefaultOpalVersion(client))
 	if diags.HasError() {
@@ -985,11 +997,13 @@ func resourceMonitorV2Update(ctx context.Context, data *schema.ResourceData, met
 			if diags.HasError() {
 				return diags
 			}
-			return nil
+			data.Partial(false)
+			return diags
 		}
 		return diag.Errorf("failed to update monitor: %s", err.Error())
 	}
 
+	data.Partial(false)
 	return append(diags, resourceMonitorV2Read(ctx, data, meta)...)
 }
 
@@ -1016,7 +1030,7 @@ func resourceMonitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2
 	if err := data.Set("workspace", oid.WorkspaceOid(monitor.WorkspaceId).String()); err != nil {
 		diags = append(diags, diag.FromErr(err)...)
 	}
-	return append(diags, monitorV2ToResourceData(ctx, monitor, data, client, false)...)
+	return append(diags, monitorV2ToResourceData(ctx, monitor, data, client, false, true)...)
 }
 
 // monitorV2AiSreLimitsToResourceData writes unset limits as no trigger levels,
@@ -1065,7 +1079,7 @@ func resourceMonitorV2Delete(ctx context.Context, data *schema.ResourceData, met
 // against a terraform show quirk that mismatches the indentation of a
 // pipeline's lines; see dedentPipeline. The monitor v2 resource passes false
 // to leave its own Read path unchanged.
-func monitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2, data *schema.ResourceData, client *observe.Client, dedentPipelines bool) (diags diag.Diagnostics) {
+func monitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2, data *schema.ResourceData, client *observe.Client, dedentPipelines, withRedact bool) (diags diag.Diagnostics) {
 	if err := data.Set("name", monitor.Name); err != nil {
 		diags = append(diags, diag.FromErr(err)...)
 	}
@@ -1174,7 +1188,11 @@ func monitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2, data *
 	}
 
 	if len(monitor.ActionRules) > 0 {
-		if err := data.Set("actions", monitorV2FlattenActionRules(ctx, client, monitor.ActionRules)); err != nil {
+		actionRules, err := monitorV2FlattenActionRules(ctx, client, data, monitor.ActionRules, withRedact)
+		if err != nil {
+			return append(diags, diag.FromErr(err)...)
+		}
+		if err := data.Set("actions", actionRules); err != nil {
 			diags = append(diags, diag.FromErr(err)...)
 		}
 	}
@@ -1231,15 +1249,36 @@ func monitorV2FlattenRule(gqlRule gql.MonitorV2Rule) interface{} {
 	return rule
 }
 
-func monitorV2FlattenActionRules(ctx context.Context, client *observe.Client, gqlActionRules []gql.MonitorV2ActionRule) []interface{} {
-	var actionRules []interface{}
-	for _, gqlActionRule := range gqlActionRules {
-		actionRules = append(actionRules, monitorV2FlattenActionRule(ctx, client, gqlActionRule))
+var errReadInlineAction = errors.New("failed to read inline action")
+
+// keepDeletedWebhook keeps the prior webhook of an inline action that no longer
+// exists, with a blank url so that the plan shows drift. Its headers still record
+// which of them were redacted.
+func keepDeletedWebhook(actMap map[string]any, data *schema.ResourceData, rulePath string) {
+	webhook := firstBlock(firstBlock(data.Get(rulePath), "action"), "webhook")
+	if webhook == nil {
+		return
 	}
-	return actionRules
+	webhook["url"] = ""
+	actMap["type"] = "webhook"
+	actMap["webhook"] = []any{webhook}
 }
 
-func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, gqlActionRule gql.MonitorV2ActionRule) interface{} {
+func monitorV2FlattenActionRules(ctx context.Context, client *observe.Client, data *schema.ResourceData, gqlActionRules []gql.MonitorV2ActionRule, withRedact bool) ([]interface{}, error) {
+	var actionRules []interface{}
+	for i, gqlActionRule := range gqlActionRules {
+		// Rules are read back in the order they were saved.
+		webhookPrefix := fmt.Sprintf("actions.%d.action.0.webhook.0.", i)
+		actionRule, err := monitorV2FlattenActionRule(ctx, client, data, webhookPrefix, gqlActionRule, withRedact)
+		if err != nil {
+			return nil, err
+		}
+		actionRules = append(actionRules, actionRule)
+	}
+	return actionRules, nil
+}
+
+func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, data *schema.ResourceData, webhookPrefix string, gqlActionRule gql.MonitorV2ActionRule, withRedact bool) (interface{}, error) {
 	rules := map[string]interface{}{}
 
 	if gqlActionRule.Definition.Inline == nil || !*gqlActionRule.Definition.Inline {
@@ -1253,20 +1292,25 @@ func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, gql
 		// This is an inline/private action. We don't (yet?) get everything we want to populate in the
 		// response so we have to do a read to get this.
 		action, err := client.GetMonitorV2Action(ctx, oid.MonitorV2ActionOid(gqlActionRule.ActionID).String())
-		if err != nil {
-			return rules
-		}
+		switch {
+		case gql.HasErrorCode(err, "NOT_FOUND"):
+			keepDeletedWebhook(actMap, data, strings.TrimSuffix(webhookPrefix, ".action.0.webhook.0."))
+		case err != nil:
+			// State is the record of which headers are redacted, so do not drop it.
+			return nil, fmt.Errorf("%w %s: %w", errReadInlineAction, gqlActionRule.ActionID, err)
+		default:
+			actMap["type"] = toSnake(string(action.GetType()))
 
-		actMap["type"] = toSnake(string(action.GetType()))
-
-		if action.Email != nil {
-			actMap["email"] = monitorV2FlattenEmailAction(*action.Email)
-		}
-		if action.Webhook != nil {
-			actMap["webhook"] = monitorV2FlattenWebhookAction(*action.Webhook)
-		}
-		if action.Description != nil {
-			actMap["description"] = *action.Description
+			if action.Email != nil {
+				actMap["email"] = monitorV2FlattenEmailAction(*action.Email)
+			}
+			if action.Webhook != nil {
+				keepMaskedWebhookHeaders(action.Webhook, data, webhookPrefix)
+				actMap["webhook"] = monitorV2FlattenWebhookAction(*action.Webhook, withRedact)
+			}
+			if action.Description != nil {
+				actMap["description"] = *action.Description
+			}
 		}
 	}
 
@@ -1284,7 +1328,7 @@ func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, gql
 	if gqlActionRule.Conditions != nil && len(gqlActionRule.Conditions.CompareTerms) != 0 {
 		rules["conditions"] = []any{monitorV2FlattenComparisonExpression(gqlActionRule.Conditions)}
 	}
-	return rules
+	return rules, nil
 }
 func monitorV2FlattenComparisonExpression(expr *gql.MonitorV2ComparisonExpression) map[string]interface{} {
 	// For now, we only support a single level expression with terms. Sub-expressions are not yet
@@ -2379,6 +2423,9 @@ func newMonitorV2ActionAndRelation(path string, data *schema.ResourceData) (*gql
 		// override default instantiation and force these to be private (inline) actions.
 		var inline = true
 		actInput.Inline = &inline
+		if actInput.Webhook != nil {
+			keepInlineRedact(actInput.Webhook, data)
+		}
 		result.Action = actInput
 	} else {
 		actOID, _ := oid.NewOID(data.Get(fmt.Sprintf("%soid", path)).(string))

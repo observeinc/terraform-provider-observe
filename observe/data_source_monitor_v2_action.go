@@ -194,7 +194,7 @@ func dataSourceMonitorV2ActionRead(ctx context.Context, data *schema.ResourceDat
 	}
 
 	data.SetId(act.Id)
-	diags = monitorV2ActionToResourceData(act, data)
+	diags = monitorV2ActionToResourceData(act, data, false)
 	if diags.HasError() {
 		return diags
 	}

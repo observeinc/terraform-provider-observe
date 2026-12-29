@@ -11,6 +11,7 @@ import (
 	gql "github.com/observeinc/terraform-provider-observe/client/meta"
 	"github.com/observeinc/terraform-provider-observe/client/meta/types"
 	"github.com/observeinc/terraform-provider-observe/client/oid"
+	"github.com/observeinc/terraform-provider-observe/observe/descriptions"
 )
 
 func resourceMonitorV2Action() *schema.Resource {
@@ -144,8 +145,15 @@ func monitorV2WebhookHeaderInput() *schema.Resource {
 				Required: true,
 			},
 			"value": { // String!
-				Type:     schema.TypeString,
-				Required: true,
+				Type:      schema.TypeString,
+				Required:  true,
+				Sensitive: true,
+			},
+			"redact": { // Boolean
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Computed:    true,
+				Description: descriptions.Get("monitor_v2_action", "schema", "webhook_header_redact"),
 			},
 		},
 	}
@@ -175,6 +183,10 @@ func resourceMonitorV2ActionCreate(ctx context.Context, data *schema.ResourceDat
 func resourceMonitorV2ActionUpdate(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
 	client := meta.(*observe.Client)
 
+	// A failed write must keep the prior state: a read restores masked header
+	// values from state, so an unsaved value there would hide the failure.
+	data.Partial(true)
+
 	actInput, diags := newMonitorV2ActionInput("", data)
 	if diags.HasError() {
 		return diags
@@ -187,11 +199,13 @@ func resourceMonitorV2ActionUpdate(ctx context.Context, data *schema.ResourceDat
 			if diags.HasError() {
 				return diags
 			}
+			data.Partial(false)
 			return nil
 		}
 		return diag.Errorf("failed to create monitor action: %s", err.Error())
 	}
 
+	data.Partial(false)
 	return append(diags, resourceMonitorV2ActionRead(ctx, data, meta)...)
 }
 
@@ -227,10 +241,12 @@ func resourceMonitorV2ActionToResourceData(action *gql.MonitorV2Action, data *sc
 	if err := data.Set("workspace", oid.WorkspaceOid(action.WorkspaceId).String()); err != nil {
 		diags = append(diags, diag.FromErr(err)...)
 	}
-	return append(diags, monitorV2ActionToResourceData(action, data)...)
+	return append(diags, monitorV2ActionToResourceData(action, data, true)...)
 }
 
-func monitorV2ActionToResourceData(action *gql.MonitorV2Action, data *schema.ResourceData) (diags diag.Diagnostics) {
+// withRedact is false for the data source, which has no redact attribute: it
+// would read an unset one as false, and exported HCL would pin that.
+func monitorV2ActionToResourceData(action *gql.MonitorV2Action, data *schema.ResourceData, withRedact bool) (diags diag.Diagnostics) {
 	if err := data.Set("type", toSnake(string(action.GetType()))); err != nil {
 		diags = append(diags, diag.FromErr(err)...)
 	}
@@ -250,7 +266,8 @@ func monitorV2ActionToResourceData(action *gql.MonitorV2Action, data *schema.Res
 	}
 
 	if action.Webhook != nil {
-		if err := data.Set("webhook", monitorV2FlattenWebhookAction(*action.Webhook)); err != nil {
+		keepMaskedWebhookHeaders(action.Webhook, data, "webhook.0.")
+		if err := data.Set("webhook", monitorV2FlattenWebhookAction(*action.Webhook, withRedact)); err != nil {
 			diags = append(diags, diag.FromErr(err)...)
 		}
 	}
@@ -290,10 +307,10 @@ func monitorV2FlattenEmailAction(gqlEmail gql.MonitorV2EmailAction) []interface{
 	return []interface{}{email}
 }
 
-func monitorV2FlattenWebhookAction(gqlWebhook gql.MonitorV2WebhookAction) []interface{} {
+func monitorV2FlattenWebhookAction(gqlWebhook gql.MonitorV2WebhookAction, withRedact bool) []interface{} {
 	webhook := make(map[string]interface{})
 	if len(gqlWebhook.Headers) > 0 {
-		webhook["headers"] = monitorV2FlattenWebhookHeaders(gqlWebhook.Headers)
+		webhook["headers"] = monitorV2FlattenWebhookHeaders(gqlWebhook.Headers, withRedact)
 	}
 	if gqlWebhook.Fragments != nil {
 		webhook["fragments"] = gqlWebhook.Fragments.String()
@@ -305,18 +322,22 @@ func monitorV2FlattenWebhookAction(gqlWebhook gql.MonitorV2WebhookAction) []inte
 	return []interface{}{webhook}
 }
 
-func monitorV2FlattenWebhookHeaders(gqlHeaders []gql.MonitorV2WebhookHeader) []interface{} {
+func monitorV2FlattenWebhookHeaders(gqlHeaders []gql.MonitorV2WebhookHeader, withRedact bool) []interface{} {
 	var headers []interface{}
 	for _, gqlHeader := range gqlHeaders {
-		headers = append(headers, monitorV2FlattenWebhookHeader(gqlHeader))
+		headers = append(headers, monitorV2FlattenWebhookHeader(gqlHeader, withRedact))
 	}
 	return headers
 }
 
-func monitorV2FlattenWebhookHeader(gqlHeader gql.MonitorV2WebhookHeader) interface{} {
+func monitorV2FlattenWebhookHeader(gqlHeader gql.MonitorV2WebhookHeader, withRedact bool) interface{} {
 	header := map[string]interface{}{
 		"header": gqlHeader.Header,
 		"value":  gqlHeader.Value,
+	}
+	// The SDK stores an unset redact as false in state.
+	if withRedact && gqlHeader.Redact != nil {
+		header["redact"] = *gqlHeader.Redact
 	}
 	return header
 }
@@ -443,6 +464,13 @@ func newMonitorV2WebhookHeaderInput(data *schema.ResourceData, path string) (hea
 	header = &gql.MonitorV2WebhookHeaderInput{
 		Header: headerStr,
 		Value:  valueStr,
+		Redact: configuredBool(data, path+"redact"),
+	}
+	// When unset, never send less than the plan shows: it carries redact over by
+	// position, also onto a renamed header. Otherwise omit it, so the server
+	// keeps its stored choice.
+	if planned, _ := data.Get(path + "redact").(bool); header.Redact == nil && planned {
+		header.Redact = &planned
 	}
 
 	return header, diags
