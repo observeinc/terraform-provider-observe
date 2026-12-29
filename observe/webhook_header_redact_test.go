@@ -561,6 +561,7 @@ resource "observe_monitor_v2_action" "a" {
     }
   }
 }`
+	setFakeProviderEnv(t)
 	resource.UnitTest(t, resource.TestCase{
 		ProviderFactories: map[string]func() (*schema.Provider, error){
 			"observe": func() (*schema.Provider, error) { return provider, nil },

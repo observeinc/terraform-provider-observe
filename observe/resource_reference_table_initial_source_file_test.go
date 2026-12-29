@@ -265,9 +265,9 @@ func checkReferenceTableAPICalls(api *fakeReferenceTableAPI, wantUploads, wantMe
 	}
 }
 
-// testReferenceTableWithFakeAPI runs real Terraform plans and applies against api.
-func testReferenceTableWithFakeAPI(t *testing.T, api *fakeReferenceTableAPI, steps []resource.TestStep) {
-	client := newFakeReferenceTableClient(t, api)
+// setFakeProviderEnv sets the environment for a test against a fake API.
+func setFakeProviderEnv(t *testing.T) {
+	t.Helper()
 	t.Setenv("OBSERVE_CUSTOMER", "1")
 	t.Setenv("OBSERVE_API_TOKEN", "unused")
 	// UnitTest builds the provider from the process environment. Blank every
@@ -286,6 +286,12 @@ func testReferenceTableWithFakeAPI(t *testing.T, api *fakeReferenceTableAPI, ste
 	} {
 		t.Setenv(name, "")
 	}
+}
+
+// testReferenceTableWithFakeAPI runs real Terraform plans and applies against api.
+func testReferenceTableWithFakeAPI(t *testing.T, api *fakeReferenceTableAPI, steps []resource.TestStep) {
+	client := newFakeReferenceTableClient(t, api)
+	setFakeProviderEnv(t)
 	resource.UnitTest(t, resource.TestCase{
 		ProviderFactories: map[string]func() (*schema.Provider, error){
 			"observe": func() (*schema.Provider, error) {
