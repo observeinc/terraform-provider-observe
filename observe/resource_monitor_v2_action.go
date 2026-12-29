@@ -333,7 +333,7 @@ func monitorV2FlattenWebhookHeader(gqlHeader gql.MonitorV2WebhookHeader) interfa
 		"header": gqlHeader.Header,
 		"value":  gqlHeader.Value,
 	}
-	// An unset redact stays null, so that exported HCL does not turn it into false.
+	// The SDK stores an unset redact as false in state.
 	if gqlHeader.Redact != nil {
 		header["redact"] = *gqlHeader.Redact
 	}

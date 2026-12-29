@@ -998,7 +998,7 @@ func resourceMonitorV2Update(ctx context.Context, data *schema.ResourceData, met
 				return diags
 			}
 			data.Partial(false)
-			return nil
+			return diags
 		}
 		return diag.Errorf("failed to update monitor: %s", err.Error())
 	}
