@@ -166,6 +166,10 @@ func resourceMonitorV2ActionCreate(ctx context.Context, data *schema.ResourceDat
 	if diags.HasError() {
 		return diags
 	}
+	// Update falls back to create when the action was deleted, so keep its choice.
+	if actInput.Webhook != nil {
+		keepSharedRedact(actInput.Webhook, data)
+	}
 
 	wsid, err := client.ResolveWorkspaceID(ctx, maybeString(data.GetOk("workspace")))
 	if err != nil {
@@ -183,6 +187,10 @@ func resourceMonitorV2ActionCreate(ctx context.Context, data *schema.ResourceDat
 func resourceMonitorV2ActionUpdate(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
 	client := meta.(*observe.Client)
 
+	// A failed write must keep the prior state: a read restores masked header
+	// values from state, so an unsaved value there would hide the failure.
+	data.Partial(true)
+
 	actInput, diags := newMonitorV2ActionInput("", data)
 	if diags.HasError() {
 		return diags
@@ -195,11 +203,13 @@ func resourceMonitorV2ActionUpdate(ctx context.Context, data *schema.ResourceDat
 			if diags.HasError() {
 				return diags
 			}
+			data.Partial(false)
 			return nil
 		}
 		return diag.Errorf("failed to create monitor action: %s", err.Error())
 	}
 
+	data.Partial(false)
 	return append(diags, resourceMonitorV2ActionRead(ctx, data, meta)...)
 }
 

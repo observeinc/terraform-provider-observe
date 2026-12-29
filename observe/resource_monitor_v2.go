@@ -961,6 +961,10 @@ func resourceMonitorV2Create(ctx context.Context, data *schema.ResourceData, met
 func resourceMonitorV2Update(ctx context.Context, data *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
 	client := meta.(*observe.Client)
 
+	// A failed write must keep the prior state: a read restores masked header
+	// values from state, so an unsaved value there would hide the failure.
+	data.Partial(true)
+
 	input, diags := newMonitorV2Input(data, clientDefaultOpalVersion(client))
 	if diags.HasError() {
 		return diags
@@ -985,11 +989,13 @@ func resourceMonitorV2Update(ctx context.Context, data *schema.ResourceData, met
 			if diags.HasError() {
 				return diags
 			}
+			data.Partial(false)
 			return nil
 		}
 		return diag.Errorf("failed to update monitor: %s", err.Error())
 	}
 
+	data.Partial(false)
 	return append(diags, resourceMonitorV2Read(ctx, data, meta)...)
 }
 
@@ -1174,7 +1180,11 @@ func monitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2, data *
 	}
 
 	if len(monitor.ActionRules) > 0 {
-		if err := data.Set("actions", monitorV2FlattenActionRules(ctx, client, data, monitor.ActionRules)); err != nil {
+		actionRules, err := monitorV2FlattenActionRules(ctx, client, data, monitor.ActionRules)
+		if err != nil {
+			return append(diags, diag.FromErr(err)...)
+		}
+		if err := data.Set("actions", actionRules); err != nil {
 			diags = append(diags, diag.FromErr(err)...)
 		}
 	}
@@ -1231,17 +1241,21 @@ func monitorV2FlattenRule(gqlRule gql.MonitorV2Rule) interface{} {
 	return rule
 }
 
-func monitorV2FlattenActionRules(ctx context.Context, client *observe.Client, data *schema.ResourceData, gqlActionRules []gql.MonitorV2ActionRule) []interface{} {
+func monitorV2FlattenActionRules(ctx context.Context, client *observe.Client, data *schema.ResourceData, gqlActionRules []gql.MonitorV2ActionRule) ([]interface{}, error) {
 	var actionRules []interface{}
 	for i, gqlActionRule := range gqlActionRules {
 		// Rules are read back in the order they were saved.
 		webhookPrefix := fmt.Sprintf("actions.%d.action.0.webhook.0.", i)
-		actionRules = append(actionRules, monitorV2FlattenActionRule(ctx, client, data, webhookPrefix, gqlActionRule))
+		actionRule, err := monitorV2FlattenActionRule(ctx, client, data, webhookPrefix, gqlActionRule)
+		if err != nil {
+			return nil, err
+		}
+		actionRules = append(actionRules, actionRule)
 	}
-	return actionRules
+	return actionRules, nil
 }
 
-func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, data *schema.ResourceData, webhookPrefix string, gqlActionRule gql.MonitorV2ActionRule) interface{} {
+func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, data *schema.ResourceData, webhookPrefix string, gqlActionRule gql.MonitorV2ActionRule) (interface{}, error) {
 	rules := map[string]interface{}{}
 
 	if gqlActionRule.Definition.Inline == nil || !*gqlActionRule.Definition.Inline {
@@ -1256,7 +1270,8 @@ func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, dat
 		// response so we have to do a read to get this.
 		action, err := client.GetMonitorV2Action(ctx, oid.MonitorV2ActionOid(gqlActionRule.ActionID).String())
 		if err != nil {
-			return rules
+			// State is the record of which headers are redacted, so do not drop it.
+			return nil, fmt.Errorf("failed to read inline action %s: %w", gqlActionRule.ActionID, err)
 		}
 
 		actMap["type"] = toSnake(string(action.GetType()))
@@ -1287,7 +1302,7 @@ func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, dat
 	if gqlActionRule.Conditions != nil && len(gqlActionRule.Conditions.CompareTerms) != 0 {
 		rules["conditions"] = []any{monitorV2FlattenComparisonExpression(gqlActionRule.Conditions)}
 	}
-	return rules
+	return rules, nil
 }
 func monitorV2FlattenComparisonExpression(expr *gql.MonitorV2ComparisonExpression) map[string]interface{} {
 	// For now, we only support a single level expression with terms. Sub-expressions are not yet

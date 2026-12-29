@@ -63,34 +63,44 @@ func keepInlineRedact(w *gql.MonitorV2WebhookActionInput, data *schema.ResourceD
 	old, _ := data.GetChange("actions")
 	rules, _ := old.([]interface{})
 	for _, rule := range rules {
-		for _, header := range inlineWebhookHeaders(rule) {
-			prior, _ := header.(map[string]interface{})
-			name, _ := prior["header"].(string)
-			if redact, _ := prior["redact"].(bool); !redact {
-				continue
-			}
-			for i := range w.Headers {
-				if h := &w.Headers[i]; h.Redact == nil && strings.EqualFold(h.Header, name) {
-					h.Redact = new(true)
-				}
+		webhook := firstBlock(firstBlock(rule, "action"), "webhook")
+		headers, _ := webhook["headers"].([]interface{})
+		keepPriorRedact(w, headers)
+	}
+}
+
+// keepSharedRedact is keepInlineRedact for a shared action being recreated.
+func keepSharedRedact(w *gql.MonitorV2WebhookActionInput, data *schema.ResourceData) {
+	old, _ := data.GetChange("webhook")
+	webhook := firstBlock(map[string]interface{}{"webhook": old}, "webhook")
+	headers, _ := webhook["headers"].([]interface{})
+	keepPriorRedact(w, headers)
+}
+
+func keepPriorRedact(w *gql.MonitorV2WebhookActionInput, priorHeaders []interface{}) {
+	for _, header := range priorHeaders {
+		prior, _ := header.(map[string]interface{})
+		name, _ := prior["header"].(string)
+		if redact, _ := prior["redact"].(bool); !redact {
+			continue
+		}
+		for i := range w.Headers {
+			if h := &w.Headers[i]; h.Redact == nil && strings.EqualFold(h.Header, name) {
+				h.Redact = new(true)
 			}
 		}
 	}
 }
 
-// inlineWebhookHeaders returns the headers of an action rule's inline webhook.
-func inlineWebhookHeaders(rule interface{}) []interface{} {
-	block := func(v interface{}, key string) map[string]interface{} {
-		m, _ := v.(map[string]interface{})
-		list, _ := m[key].([]interface{})
-		if len(list) == 0 {
-			return nil
-		}
-		first, _ := list[0].(map[string]interface{})
-		return first
+// firstBlock returns the first element of the block list at key.
+func firstBlock(v interface{}, key string) map[string]interface{} {
+	m, _ := v.(map[string]interface{})
+	list, _ := m[key].([]interface{})
+	if len(list) == 0 {
+		return nil
 	}
-	headers, _ := block(block(rule, "action"), "webhook")["headers"].([]interface{})
-	return headers
+	first, _ := list[0].(map[string]interface{})
+	return first
 }
 
 // configuredBool returns the bool written in configuration at the flatmap-style

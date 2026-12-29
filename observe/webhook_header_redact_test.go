@@ -3,12 +3,15 @@ package observe
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
 	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
+	observeclient "github.com/observeinc/terraform-provider-observe/client"
 	gql "github.com/observeinc/terraform-provider-observe/client/meta"
 )
 
@@ -84,6 +87,10 @@ func TestMonitorV2ActionReadKeepsMaskedHeader(t *testing.T) {
 		"another url":           {priorWebhook("https://example.com/other", "Authorization", "Bearer t"), redactedValue},
 		"another header":        {priorWebhook(url, "X-Other", "Bearer t"), redactedValue},
 		"import keeps the mask": {nil, redactedValue},
+		"another method": {map[string]interface{}{
+			"url": url, "method": "put", "body": "{}",
+			"headers": []interface{}{map[string]interface{}{"header": "Authorization", "value": "Bearer t"}},
+		}, redactedValue},
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw := map[string]interface{}{}
@@ -100,6 +107,148 @@ func TestMonitorV2ActionReadKeepsMaskedHeader(t *testing.T) {
 			}
 			if got := data.Get("webhook.0.headers.0.redact"); got != true {
 				t.Errorf("redact = %v, want true", got)
+			}
+		})
+	}
+}
+
+// Two headers of one name each keep their own value.
+func TestKeepMaskedWebhookHeadersByPosition(t *testing.T) {
+	data := schema.TestResourceDataRaw(t, resourceMonitorV2Action().Schema, map[string]interface{}{
+		"webhook": []interface{}{priorWebhook("https://example.com/hook", "X-Key", "one", "X-Key", "two")},
+	})
+	w := webhookWithMaskedHeaders()
+	redact := true
+	w.Headers = []gql.MonitorV2WebhookHeader{
+		{Header: "X-Key", Value: redactedValue, Redact: &redact},
+		{Header: "X-Key", Value: redactedValue, Redact: &redact},
+	}
+	keepMaskedWebhookHeaders(w, data, "webhook.0.")
+	if w.Headers[0].Value != "one" || w.Headers[1].Value != "two" {
+		t.Errorf("values = %q, %q", w.Headers[0].Value, w.Headers[1].Value)
+	}
+}
+
+// inlineActionServer answers getMonitorV2Action with a redacted header, or with
+// an error when fail is set.
+func inlineActionServer(t *testing.T, fail bool) *observeclient.Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if fail {
+			_, _ = w.Write([]byte(`{"data":null,"errors":[{"message":"unavailable"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"monitorV2Action":{"id":"2","type":"Webhook","webhook":{
+			"url":"https://example.com/hook","method":"Post","body":"{}",
+			"headers":[{"header":"Authorization","value":"***REDACTED***","redact":true}]}}}}`))
+	}))
+	t.Cleanup(server.Close)
+	m, err := gql.New(server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &observeclient.Client{Config: &observeclient.Config{}, Meta: m}
+}
+
+func TestMonitorV2ReadInlineAction(t *testing.T) {
+	inline := true
+	rules := []gql.MonitorV2ActionRule{{ActionID: "1"}, {ActionID: "2"}}
+	rules[1].Definition.Inline = &inline
+	data := schema.TestResourceDataRaw(t, resourceMonitorV2().Schema, map[string]interface{}{
+		"actions": []interface{}{
+			map[string]interface{}{"oid": "o:::monitorv2action:1"},
+			inlineRule("https://example.com/hook", true, "Authorization"),
+		},
+	})
+
+	got, err := monitorV2FlattenActionRules(context.Background(), inlineActionServer(t, false), data, rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := data.Set("actions", got); err != nil {
+		t.Fatal(err)
+	}
+	if value := data.Get("actions.1.action.0.webhook.0.headers.0.value"); value != "Bearer t" {
+		t.Errorf("value = %q", value)
+	}
+
+	if _, err := monitorV2FlattenActionRules(context.Background(), inlineActionServer(t, true), data, rules); err == nil {
+		t.Error("want an error when the inline action cannot be read")
+	}
+}
+
+// A failed update must not leave the unsaved header value in state.
+func TestMonitorV2ActionFailedUpdateKeepsState(t *testing.T) {
+	config := func(value string) map[string]interface{} {
+		return map[string]interface{}{"name": "a", "type": "webhook",
+			"webhook": []interface{}{priorWebhook("https://example.com/hook", "Authorization", value)}}
+	}
+	res := resourceMonitorV2Action()
+	data := updateData(t, res, config("old"), config("new"))
+	if diags := res.UpdateContext(context.Background(), data, inlineActionServer(t, true)); !diags.HasError() {
+		t.Fatal("want an error")
+	}
+	if got := data.State().Attributes["webhook.0.headers.0.value"]; got != "old" {
+		t.Errorf("value in state = %q, want old", got)
+	}
+}
+
+// A shared action recreated after it was deleted keeps redact.
+func TestKeepSharedRedact(t *testing.T) {
+	config := func(name string, redact bool) map[string]interface{} {
+		webhook := priorWebhook("https://example.com/hook", "Authorization", "t")
+		if redact {
+			webhook["headers"].([]interface{})[0].(map[string]interface{})["redact"] = true
+		}
+		return map[string]interface{}{"name": name, "type": "webhook", "webhook": []interface{}{webhook}}
+	}
+	data := updateData(t, resourceMonitorV2Action(), config("a", true), config("b", false))
+	w := &gql.MonitorV2WebhookActionInput{Headers: []gql.MonitorV2WebhookHeaderInput{{Header: "authorization"}}}
+	keepSharedRedact(w, data)
+	if r := w.Headers[0].Redact; r == nil || !*r {
+		t.Errorf("redact = %v, want true", r)
+	}
+}
+
+// rawRedact is a raw config that sets redact on the first header of the first
+// inline action.
+func rawRedact(redact bool) cty.Value {
+	list := func(key string, v cty.Value) cty.Value {
+		return cty.ObjectVal(map[string]cty.Value{key: cty.ListVal([]cty.Value{v})})
+	}
+	header := cty.ObjectVal(map[string]cty.Value{"redact": cty.BoolVal(redact)})
+	return list("actions", list("action", list("webhook", list("headers", header))))
+}
+
+// An explicit redact = false wins over prior state on an inline action.
+func TestInlineWebhookExplicitFalseWins(t *testing.T) {
+	const url = "https://example.com/a"
+	resources := map[string]*schema.Resource{"monitor_v2": resourceMonitorV2(), "composite_monitor": resourceCompositeMonitor()}
+	for name, res := range resources {
+		t.Run(name, func(t *testing.T) {
+			prior := schema.TestResourceDataRaw(t, res.Schema, map[string]interface{}{
+				"actions": []interface{}{inlineRule(url, true, "Authorization")},
+			})
+			prior.SetId("1")
+			sm := schema.InternalMap(res.Schema)
+			diff, err := sm.Diff(context.Background(), prior.State(), terraform.NewResourceConfigRaw(map[string]interface{}{
+				"actions": []interface{}{inlineRule(url, false, "Authorization")},
+			}), nil, nil, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			diff.RawConfig = rawRedact(false)
+			data, err := sm.Data(prior.State(), diff)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rules, diags := newMonitorV2ActionAndRelationInputs(data)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
+			if r := rules[0].Action.Webhook.Headers[0].Redact; r == nil || *r {
+				t.Errorf("redact = %v, want false", r)
 			}
 		})
 	}
