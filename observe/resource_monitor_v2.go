@@ -1030,7 +1030,7 @@ func resourceMonitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2
 	if err := data.Set("workspace", oid.WorkspaceOid(monitor.WorkspaceId).String()); err != nil {
 		diags = append(diags, diag.FromErr(err)...)
 	}
-	return append(diags, monitorV2ToResourceData(ctx, monitor, data, client, false)...)
+	return append(diags, monitorV2ToResourceData(ctx, monitor, data, client, false, true)...)
 }
 
 // monitorV2AiSreLimitsToResourceData writes unset limits as no trigger levels,
@@ -1079,7 +1079,7 @@ func resourceMonitorV2Delete(ctx context.Context, data *schema.ResourceData, met
 // against a terraform show quirk that mismatches the indentation of a
 // pipeline's lines; see dedentPipeline. The monitor v2 resource passes false
 // to leave its own Read path unchanged.
-func monitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2, data *schema.ResourceData, client *observe.Client, dedentPipelines bool) (diags diag.Diagnostics) {
+func monitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2, data *schema.ResourceData, client *observe.Client, dedentPipelines, withRedact bool) (diags diag.Diagnostics) {
 	if err := data.Set("name", monitor.Name); err != nil {
 		diags = append(diags, diag.FromErr(err)...)
 	}
@@ -1188,7 +1188,7 @@ func monitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2, data *
 	}
 
 	if len(monitor.ActionRules) > 0 {
-		actionRules, err := monitorV2FlattenActionRules(ctx, client, data, monitor.ActionRules)
+		actionRules, err := monitorV2FlattenActionRules(ctx, client, data, monitor.ActionRules, withRedact)
 		if err != nil {
 			return append(diags, diag.FromErr(err)...)
 		}
@@ -1264,12 +1264,12 @@ func keepDeletedWebhook(actMap map[string]any, data *schema.ResourceData, rulePa
 	actMap["webhook"] = []any{webhook}
 }
 
-func monitorV2FlattenActionRules(ctx context.Context, client *observe.Client, data *schema.ResourceData, gqlActionRules []gql.MonitorV2ActionRule) ([]interface{}, error) {
+func monitorV2FlattenActionRules(ctx context.Context, client *observe.Client, data *schema.ResourceData, gqlActionRules []gql.MonitorV2ActionRule, withRedact bool) ([]interface{}, error) {
 	var actionRules []interface{}
 	for i, gqlActionRule := range gqlActionRules {
 		// Rules are read back in the order they were saved.
 		webhookPrefix := fmt.Sprintf("actions.%d.action.0.webhook.0.", i)
-		actionRule, err := monitorV2FlattenActionRule(ctx, client, data, webhookPrefix, gqlActionRule)
+		actionRule, err := monitorV2FlattenActionRule(ctx, client, data, webhookPrefix, gqlActionRule, withRedact)
 		if err != nil {
 			return nil, err
 		}
@@ -1278,7 +1278,7 @@ func monitorV2FlattenActionRules(ctx context.Context, client *observe.Client, da
 	return actionRules, nil
 }
 
-func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, data *schema.ResourceData, webhookPrefix string, gqlActionRule gql.MonitorV2ActionRule) (interface{}, error) {
+func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, data *schema.ResourceData, webhookPrefix string, gqlActionRule gql.MonitorV2ActionRule, withRedact bool) (interface{}, error) {
 	rules := map[string]interface{}{}
 
 	if gqlActionRule.Definition.Inline == nil || !*gqlActionRule.Definition.Inline {
@@ -1306,7 +1306,7 @@ func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, dat
 			}
 			if action.Webhook != nil {
 				keepMaskedWebhookHeaders(action.Webhook, data, webhookPrefix)
-				actMap["webhook"] = monitorV2FlattenWebhookAction(*action.Webhook)
+				actMap["webhook"] = monitorV2FlattenWebhookAction(*action.Webhook, withRedact)
 			}
 			if action.Description != nil {
 				actMap["description"] = *action.Description

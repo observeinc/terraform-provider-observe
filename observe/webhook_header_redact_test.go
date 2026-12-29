@@ -105,7 +105,7 @@ func TestMonitorV2ActionReadKeepsMaskedHeader(t *testing.T) {
 			}
 			data := schema.TestResourceDataRaw(t, resourceMonitorV2Action().Schema, raw)
 			action := &gql.MonitorV2Action{Id: "1", Type: gql.MonitorV2ActionTypeWebhook, Webhook: webhookWithMaskedHeaders()}
-			if diags := monitorV2ActionToResourceData(action, data); diags.HasError() {
+			if diags := monitorV2ActionToResourceData(action, data, true); diags.HasError() {
 				t.Fatal(diags)
 			}
 			if got := data.Get("webhook.0.headers.0.value"); got != tt.want {
@@ -161,7 +161,7 @@ func TestMonitorV2ReadInlineAction(t *testing.T) {
 		},
 	})
 
-	got, err := monitorV2FlattenActionRules(context.Background(), inlineActionServer(t, false), data, rules)
+	got, err := monitorV2FlattenActionRules(context.Background(), inlineActionServer(t, false), data, rules, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestMonitorV2ReadInlineAction(t *testing.T) {
 		t.Errorf("value = %q", value)
 	}
 
-	if _, err := monitorV2FlattenActionRules(context.Background(), inlineActionServer(t, true), data, rules); err == nil {
+	if _, err := monitorV2FlattenActionRules(context.Background(), inlineActionServer(t, true), data, rules, true); err == nil {
 		t.Error("want an error when the inline action cannot be read")
 	}
 }
@@ -304,7 +304,7 @@ func TestMonitorV2ReadDeletedInlineAction(t *testing.T) {
 	client, _ := gqlServer(t, func(string) string {
 		return `{"data":null,"errors":[{"message":"gone","extensions":{"code":"NOT_FOUND"}}]}`
 	})
-	got, err := monitorV2FlattenActionRules(context.Background(), client, data, rules)
+	got, err := monitorV2FlattenActionRules(context.Background(), client, data, rules, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,5 +589,48 @@ resource "observe_monitor_v2_action" "a" {
 		return strings.Contains(r, "updateMonitorV2Action") && strings.Contains(r, `"value":"Bearer t"`)
 	}) {
 		t.Errorf("the configured value was not sent: %v", *requests)
+	}
+}
+
+// The data sources have no redact attribute, so that exported HCL never pins it.
+func TestMonitorV2DataSourcesOmitRedact(t *testing.T) {
+	const action = `{"data":{"monitorV2Action":{"id":"2","workspaceId":"1","name":"a","type":"Webhook","webhook":{
+		"url":"https://example.com/hook","method":"Post","body":"{}","headers":[
+		{"header":"A","value":"***REDACTED***","redact":true},
+		{"header":"B","value":"b","redact":false},
+		{"header":"C","value":"c","redact":null}]}}}}`
+	client, _ := gqlServer(t, func(operation string) string {
+		if operation == "getMonitorV2Action" {
+			return action
+		}
+		return `{"data":{"monitorV2":{"id":"5","workspaceId":"1","name":"a","ruleKind":"Count",
+			"definition":{"lookbackTime":"600000000000"},"actionRules":[{"actionID":"2","definition":{"inline":true}}]}}}`
+	})
+	for name, tt := range map[string]struct {
+		res    *schema.Resource
+		id     string
+		prefix string
+	}{
+		"monitor_v2_action": {dataSourceMonitorV2Action(), "2", "webhook.0."},
+		"monitor_v2":        {dataSourceMonitorV2(), "5", "actions.0.action.0.webhook.0."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := schema.TestResourceDataRaw(t, tt.res.Schema, map[string]interface{}{"id": tt.id})
+			if diags := tt.res.ReadContext(context.Background(), data, client); diags.HasError() {
+				t.Fatal(diags)
+			}
+			attributes := data.State().Attributes
+			for i, want := range []string{redactedValue, "b", "c"} {
+				header := fmt.Sprintf("%sheaders.%d.", tt.prefix, i)
+				if got := attributes[header+"value"]; got != want {
+					t.Errorf("%svalue = %q, want %q", header, got, want)
+				}
+			}
+			for key := range attributes {
+				if strings.HasSuffix(key, ".redact") {
+					t.Errorf("data source has %s", key)
+				}
+			}
+		})
 	}
 }

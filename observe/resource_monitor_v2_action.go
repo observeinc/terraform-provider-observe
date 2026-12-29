@@ -241,10 +241,12 @@ func resourceMonitorV2ActionToResourceData(action *gql.MonitorV2Action, data *sc
 	if err := data.Set("workspace", oid.WorkspaceOid(action.WorkspaceId).String()); err != nil {
 		diags = append(diags, diag.FromErr(err)...)
 	}
-	return append(diags, monitorV2ActionToResourceData(action, data)...)
+	return append(diags, monitorV2ActionToResourceData(action, data, true)...)
 }
 
-func monitorV2ActionToResourceData(action *gql.MonitorV2Action, data *schema.ResourceData) (diags diag.Diagnostics) {
+// withRedact is false for the data source, which has no redact attribute: it
+// would read an unset one as false, and exported HCL would pin that.
+func monitorV2ActionToResourceData(action *gql.MonitorV2Action, data *schema.ResourceData, withRedact bool) (diags diag.Diagnostics) {
 	if err := data.Set("type", toSnake(string(action.GetType()))); err != nil {
 		diags = append(diags, diag.FromErr(err)...)
 	}
@@ -265,7 +267,7 @@ func monitorV2ActionToResourceData(action *gql.MonitorV2Action, data *schema.Res
 
 	if action.Webhook != nil {
 		keepMaskedWebhookHeaders(action.Webhook, data, "webhook.0.")
-		if err := data.Set("webhook", monitorV2FlattenWebhookAction(*action.Webhook)); err != nil {
+		if err := data.Set("webhook", monitorV2FlattenWebhookAction(*action.Webhook, withRedact)); err != nil {
 			diags = append(diags, diag.FromErr(err)...)
 		}
 	}
@@ -305,10 +307,10 @@ func monitorV2FlattenEmailAction(gqlEmail gql.MonitorV2EmailAction) []interface{
 	return []interface{}{email}
 }
 
-func monitorV2FlattenWebhookAction(gqlWebhook gql.MonitorV2WebhookAction) []interface{} {
+func monitorV2FlattenWebhookAction(gqlWebhook gql.MonitorV2WebhookAction, withRedact bool) []interface{} {
 	webhook := make(map[string]interface{})
 	if len(gqlWebhook.Headers) > 0 {
-		webhook["headers"] = monitorV2FlattenWebhookHeaders(gqlWebhook.Headers)
+		webhook["headers"] = monitorV2FlattenWebhookHeaders(gqlWebhook.Headers, withRedact)
 	}
 	if gqlWebhook.Fragments != nil {
 		webhook["fragments"] = gqlWebhook.Fragments.String()
@@ -320,21 +322,21 @@ func monitorV2FlattenWebhookAction(gqlWebhook gql.MonitorV2WebhookAction) []inte
 	return []interface{}{webhook}
 }
 
-func monitorV2FlattenWebhookHeaders(gqlHeaders []gql.MonitorV2WebhookHeader) []interface{} {
+func monitorV2FlattenWebhookHeaders(gqlHeaders []gql.MonitorV2WebhookHeader, withRedact bool) []interface{} {
 	var headers []interface{}
 	for _, gqlHeader := range gqlHeaders {
-		headers = append(headers, monitorV2FlattenWebhookHeader(gqlHeader))
+		headers = append(headers, monitorV2FlattenWebhookHeader(gqlHeader, withRedact))
 	}
 	return headers
 }
 
-func monitorV2FlattenWebhookHeader(gqlHeader gql.MonitorV2WebhookHeader) interface{} {
+func monitorV2FlattenWebhookHeader(gqlHeader gql.MonitorV2WebhookHeader, withRedact bool) interface{} {
 	header := map[string]interface{}{
 		"header": gqlHeader.Header,
 		"value":  gqlHeader.Value,
 	}
 	// The SDK stores an unset redact as false in state.
-	if gqlHeader.Redact != nil {
+	if withRedact && gqlHeader.Redact != nil {
 		header["redact"] = *gqlHeader.Redact
 	}
 	return header

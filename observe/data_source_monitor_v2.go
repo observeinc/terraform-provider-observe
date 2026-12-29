@@ -817,7 +817,7 @@ func dataSourceMonitorV2Read(ctx context.Context, data *schema.ResourceData, met
 	// Dedent stage pipelines: terraform show mismatches the indentation of a
 	// pipeline's lines when rendering this data source's state as HCL. See
 	// dedentPipeline.
-	diags = monitorV2ToResourceData(ctx, m, data, client, true)
+	diags = monitorV2ToResourceData(ctx, m, data, client, true, false)
 	if diags.HasError() {
 		return diags
 	}
