@@ -155,6 +155,11 @@ func monitorV2WebhookHeaderDatasource() *schema.Resource {
 				Type:     schema.TypeString,
 				Computed: true,
 			},
+			"redact": { // Boolean
+				Type:        schema.TypeBool,
+				Computed:    true,
+				Description: descriptions.Get("monitor_v2_action", "schema", "webhook_header_redact"),
+			},
 		},
 	}
 }

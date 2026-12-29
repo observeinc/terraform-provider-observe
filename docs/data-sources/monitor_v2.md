@@ -179,6 +179,7 @@ Read-Only:
 Read-Only:
 
 - `header` (String)
+- `redact` (Boolean) Whether the API masks this header's value on read. Terraform keeps the configured value in state, so a change to a redacted value made outside Terraform is not detected. Setting true requires redaction of webhook headers to be enabled for the account. When unset, an existing choice is kept.
 - `value` (String)
 
 

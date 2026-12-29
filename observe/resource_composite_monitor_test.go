@@ -210,7 +210,7 @@ func TestCompositeMonitorToResourceDataKeepsRedactedWebhookValues(t *testing.T) 
 		"actions": [
 			{"action": {"id": "41000200", "record": {"label": null, "type": "Webhook", "inline": true, "email": null,
 				"webhook": {"url": "***REDACTED***", "method": "Post", "body": "{}", "fragments": null, "headers": [
-					{"header": "Authorization", "value": "***REDACTED***"},
+					{"header": "Authorization", "value": "***REDACTED***", "redact": true},
 					{"header": "X-New", "value": "***REDACTED***"}]}}},
 			 "levels": [], "conditions": null, "sendEndNotifications": false, "sendRemindersIntervalSeconds": null}
 		]
@@ -264,6 +264,9 @@ func TestCompositeMonitorToResourceDataKeepsRedactedWebhookValues(t *testing.T) 
 				if got := data.Get(key); got != want {
 					t.Errorf("%s = %#v, want %#v", key, got, want)
 				}
+			}
+			if got := data.Get("actions.0.action.0.webhook.0.headers.0.redact"); got != true {
+				t.Errorf("redact = %v, want true", got)
 			}
 		})
 	}

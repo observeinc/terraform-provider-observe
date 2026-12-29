@@ -11,6 +11,7 @@ import (
 	gql "github.com/observeinc/terraform-provider-observe/client/meta"
 	"github.com/observeinc/terraform-provider-observe/client/meta/types"
 	"github.com/observeinc/terraform-provider-observe/client/oid"
+	"github.com/observeinc/terraform-provider-observe/observe/descriptions"
 )
 
 func resourceMonitorV2Action() *schema.Resource {
@@ -144,8 +145,15 @@ func monitorV2WebhookHeaderInput() *schema.Resource {
 				Required: true,
 			},
 			"value": { // String!
-				Type:     schema.TypeString,
-				Required: true,
+				Type:      schema.TypeString,
+				Required:  true,
+				Sensitive: true,
+			},
+			"redact": { // Boolean
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Computed:    true,
+				Description: descriptions.Get("monitor_v2_action", "schema", "webhook_header_redact"),
 			},
 		},
 	}
@@ -250,6 +258,7 @@ func monitorV2ActionToResourceData(action *gql.MonitorV2Action, data *schema.Res
 	}
 
 	if action.Webhook != nil {
+		keepMaskedWebhookHeaders(action.Webhook, data, "webhook.0.")
 		if err := data.Set("webhook", monitorV2FlattenWebhookAction(*action.Webhook)); err != nil {
 			diags = append(diags, diag.FromErr(err)...)
 		}
@@ -317,6 +326,10 @@ func monitorV2FlattenWebhookHeader(gqlHeader gql.MonitorV2WebhookHeader) interfa
 	header := map[string]interface{}{
 		"header": gqlHeader.Header,
 		"value":  gqlHeader.Value,
+	}
+	// An unset redact stays null, so that exported HCL does not turn it into false.
+	if gqlHeader.Redact != nil {
+		header["redact"] = *gqlHeader.Redact
 	}
 	return header
 }
@@ -443,6 +456,8 @@ func newMonitorV2WebhookHeaderInput(data *schema.ResourceData, path string) (hea
 	header = &gql.MonitorV2WebhookHeaderInput{
 		Header: headerStr,
 		Value:  valueStr,
+		// Unset is omitted, so the server keeps its stored choice.
+		Redact: configuredBool(data, path+"redact"),
 	}
 
 	return header, diags

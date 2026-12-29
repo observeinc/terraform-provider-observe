@@ -9,6 +9,7 @@ fragment MonitorV2EmailAction on MonitorV2EmailAction {
 fragment MonitorV2WebhookHeader on MonitorV2WebhookHeader {
     header
     value
+    redact
 }
 
 fragment MonitorV2WebhookAction on MonitorV2WebhookAction {

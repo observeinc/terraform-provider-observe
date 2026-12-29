@@ -1174,7 +1174,7 @@ func monitorV2ToResourceData(ctx context.Context, monitor *gql.MonitorV2, data *
 	}
 
 	if len(monitor.ActionRules) > 0 {
-		if err := data.Set("actions", monitorV2FlattenActionRules(ctx, client, monitor.ActionRules)); err != nil {
+		if err := data.Set("actions", monitorV2FlattenActionRules(ctx, client, data, monitor.ActionRules)); err != nil {
 			diags = append(diags, diag.FromErr(err)...)
 		}
 	}
@@ -1231,15 +1231,17 @@ func monitorV2FlattenRule(gqlRule gql.MonitorV2Rule) interface{} {
 	return rule
 }
 
-func monitorV2FlattenActionRules(ctx context.Context, client *observe.Client, gqlActionRules []gql.MonitorV2ActionRule) []interface{} {
+func monitorV2FlattenActionRules(ctx context.Context, client *observe.Client, data *schema.ResourceData, gqlActionRules []gql.MonitorV2ActionRule) []interface{} {
 	var actionRules []interface{}
-	for _, gqlActionRule := range gqlActionRules {
-		actionRules = append(actionRules, monitorV2FlattenActionRule(ctx, client, gqlActionRule))
+	for i, gqlActionRule := range gqlActionRules {
+		// Rules are read back in the order they were saved.
+		webhookPrefix := fmt.Sprintf("actions.%d.action.0.webhook.0.", i)
+		actionRules = append(actionRules, monitorV2FlattenActionRule(ctx, client, data, webhookPrefix, gqlActionRule))
 	}
 	return actionRules
 }
 
-func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, gqlActionRule gql.MonitorV2ActionRule) interface{} {
+func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, data *schema.ResourceData, webhookPrefix string, gqlActionRule gql.MonitorV2ActionRule) interface{} {
 	rules := map[string]interface{}{}
 
 	if gqlActionRule.Definition.Inline == nil || !*gqlActionRule.Definition.Inline {
@@ -1263,6 +1265,7 @@ func monitorV2FlattenActionRule(ctx context.Context, client *observe.Client, gql
 			actMap["email"] = monitorV2FlattenEmailAction(*action.Email)
 		}
 		if action.Webhook != nil {
+			keepMaskedWebhookHeaders(action.Webhook, data, webhookPrefix)
 			actMap["webhook"] = monitorV2FlattenWebhookAction(*action.Webhook)
 		}
 		if action.Description != nil {

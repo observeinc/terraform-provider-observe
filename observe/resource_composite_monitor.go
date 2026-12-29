@@ -518,7 +518,11 @@ func compositeMonitorFlattenActionRule(a rest.MonitorActionRule) (map[string]int
 		if w := record.Webhook; w != nil {
 			headers := make([]interface{}, 0, len(w.Headers))
 			for _, h := range w.Headers {
-				headers = append(headers, map[string]interface{}{"header": h.Header, "value": h.Value})
+				header := map[string]interface{}{"header": h.Header, "value": h.Value}
+				if h.Redact != nil {
+					header["redact"] = *h.Redact
+				}
+				headers = append(headers, header)
 			}
 			webhook := map[string]interface{}{
 				"url":     derefString(w.Url),
